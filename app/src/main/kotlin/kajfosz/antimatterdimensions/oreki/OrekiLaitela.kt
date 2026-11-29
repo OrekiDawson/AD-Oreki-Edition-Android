@@ -57,12 +57,8 @@ object OrekiLaitela {
     /**
      * [R109-01] tier 8 阶段「进 run 买 IU25」的最长驻留（真实毫秒）。
      *
-     * Web driveLaitela 能在**同一拍**里先 iu25.tryUnlock() 再 purchase()，所以它
-     * 「买不上就同拍 clearCelestialRuns()」。Android 的一次性 IU「解锁位」不是可调用方法：
-     * 它由原版 GAME_EVENT.GAME_TICK_AFTER 事件里的合成 lambda（ua）在
-     * A(Z)==false && checkRequirement() 时执行 Player$Reality.j().g(id)
-     * （ua.smali:282-314；对照 Web core/imaginary-upgrades.js:83-88 tryUnlock）。
-     * 因此 run 至少要活过一个游戏 tick 位图才会置位；A(Z) 里 BitSet.e(I)Z 取该位。
+     * 进入现实后直接调用原版 GAME_TICK_AFTER 回调。若同拍未完成购买，
+     * 原版事件仍可检查条件，受这里的驻留上限约束。
      * 熵在 0.5/s 上限下约 2 s 填满，2 s 内没买到就立刻撤 run —— 否则熵满会让
      * Game.k(D)V 无上限 difficultyTier++ 把 8 顶成 9，IU25 的
      * maxAllowedDimension==0 永久不成立（Web R45·4 同一条证据链）。
@@ -91,7 +87,6 @@ object OrekiLaitela {
     @Volatile private var lastLogSig: String = ""
     @Volatile private var unequipTriedAt: Long = 0L
     @Volatile private var lastTickAt: Long = 0L
-    @Volatile private var lastIuUnlockAt: Long = 0L
 
     private val methodCache = HashMap<String, Any>()
     private val noValue = Any()
@@ -183,6 +178,27 @@ object OrekiLaitela {
         (methodOf(up, "D", 2)?.invoke(up, true, null) as? Boolean) ?: false
     } catch (t: Throwable) {
         false
+    }
+
+    private fun tryPurchaseIu25(): Boolean {
+        if (!iuCanBeBought("s")) return false
+        iuPurchase("s")
+        if (!iu25Bought()) return false
+        if (isRunning()) exitRun()
+        setHold(false)
+        iu25HoldSince = 0L
+        iu25RunAt = 0L
+        logLimited("IU25 purchase ok")
+        return true
+    }
+
+    /** 3.21 的 ImaginaryUpgradeState$4 为该升级注册的原版事件回调。 */
+    private fun checkIu25Requirement() {
+        val upgrade = staticField(IU_REGISTRY, "s") ?: return
+        val callbackClass = cls("ua") ?: return
+        val constructor = callbackClass.getConstructor(Any::class.java, Byte::class.javaPrimitiveType)
+        val callback = constructor.newInstance(upgrade, 12.toByte())
+        callbackClass.getMethod("invoke").invoke(callback)
     }
 
     /** 当前 IM 余额（只读；Player$Reality.imaginaryMachines，3.21 是普通 Double）。 */
@@ -348,8 +364,7 @@ object OrekiLaitela {
             // [R108-01] 与 Web 冻结上游同源的「DS6 帧竞态」处理：
             // IU25 的 checkRequirement = isRunning && maxAllowedDimension==0 && DS6 && 符文<=1。
             // 现实研究 6 一旦买上，下一次现实重置就会清掉；而 run 在位会让 8 层 ID 停产、
-            // EP 停滞 ⇒ 不能提前进 run。正确时序：压住现实 → 等 DS6 在位（用原版 canReality 代理）
-            // + 符文<=1 + IM 够 → 再进 run，下一拍买 IU25。
+            // EP 停滞 ⇒ 等 DS6、符文和 IM 都就绪，再进 run 并尝试购买 IU25。
             if (tier >= 8) {
                 val im = imaginaryMachines()
                 val cost = iu25Cost()
@@ -358,29 +373,10 @@ object OrekiLaitela {
                 // 与 prestige/f.f() 首句同源；比 canReality() 更贴近 Web TimeStudy.reality.isBought
                 // （canReality 还要求本现实 maxEP ≥ 1e4000，会漏掉 DS6 已在位但 maxEP 未达的帧）。
                 val ds6Bought = GameApi.ds6Bought()
-                // 一次性 IU 的解锁位由原版每 tick 事件置位；保留周期复检调用（原版为 no-op 时无副作用）。
-                if (now - lastIuUnlockAt >= 1_000L) {
-                    lastIuUnlockAt = now
-                    GameApi.imaginaryTryUnlock("s")
-                }
-
-                // ① 位图已置位 ⇒ 原版 canBeBought 为 true，立刻真实购买（同拍；不等熵）
-                if (iuCanBeBought("s")) {
-                    setHold(false)
-                    val ok = iuPurchase("s")
-                    if (ok || iu25Bought()) {
-                        // 买到就撤 run，否则 8 层无限维度停产（Web same）
-                        if (isRunning()) exitRun()
-                        iu25HoldSince = 0L
-                        iu25RunAt = 0L
-                        logLimited("IU25 purchase ok im=" + im + " tier=" + tier + " glyphs=" + glyphs)
-                        return true
-                    }
-                    logLimited("IU25 canBeBought but purchase failed im=" + im + " glyphs=" + glyphs)
-                }
+                if (tryPurchaseIu25()) return true
 
                 // ② 符文条件是本 MOD 可主动改善的前置：>1 时调原版「卸下全部」（限频 30s）
-                if (glyphs > 1 && now - unequipTriedAt > LOG_MIN_MS) {
+                if (ds6Bought && im >= cost && glyphs > 1 && now - unequipTriedAt > LOG_MIN_MS) {
                     unequipTriedAt = now
                     val ok = unequipAll()
                     glyphs = activeGlyphCount()
@@ -437,11 +433,17 @@ object OrekiLaitela {
                     return false
                 }
 
-                // ⑥ 进 run 并压现实；解锁位由原版下一 tick 事件置位，下一拍再买
+                // 进 run 后复用原版事件回调，尽量在熵结算前完成购买。
                 val ok = enterRun()
                 if (ok) {
                     iu25RunAt = now
                     setHold(true)
+                    try {
+                        checkIu25Requirement()
+                    } catch (error: ReflectiveOperationException) {
+                        logLimited("IU25 original event callback unavailable: " + error.javaClass.simpleName)
+                    }
+                    if (tryPurchaseIu25()) return true
                     logLimited("IU25 enterRun ok tier=" + tier + " im=" + im + " cost=" + cost +
                         " ds6=" + ds6Bought + " glyphs=" + glyphs + " ent=" + ent)
                 } else {
