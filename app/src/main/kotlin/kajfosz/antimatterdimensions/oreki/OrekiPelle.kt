@@ -39,10 +39,6 @@ object OrekiPelle {
     private const val TICK_MS = 250L
     private const val LOG_MIN_MS = 30_000L
     private const val DOOM_RETRY_MS = 3_000L
-    /** [R109-01] 末日阶段两次大灾变的最小墙钟间隔（Web DOOM_ARMAGEDDON_MIN_MS=20000）。 */
-    private const val DOOM_ARMAGEDDON_MIN_MS = 20_000L
-    /** [R109-01] 反物质指数停滞多久算「本轮产量已到顶」（Web DOOM_STALL_MS=6000）。 */
-    private const val DOOM_STALL_MS = 6_000L
     /** [R109-01] 两次主动大坍缩之间的最小间隔（原版按钮有结算，防抖）。 */
     private const val CRUNCH_PULSE_MIN_MS = 2_000L
     /** [R109-01] 大坍缩间隔等级购买的最大连续次数（原版 15 级打满）。 */
@@ -54,9 +50,6 @@ object OrekiPelle {
     @Volatile private var doomedAt: Long = 0L
     @Volatile private var armageddons: Int = 0
     @Volatile private var endLogged: Boolean = false
-    @Volatile private var lastDoomArmAt: Long = 0L
-    @Volatile private var doomAmExpPeak: Double = 0.0
-    @Volatile private var doomAmExpPeakAt: Long = 0L
     @Volatile private var doomPhase: String = "idle"
     @Volatile private var doomResetsOff: Int = 0
     @Volatile private var lastCrunchPulseAt: Long = 0L
@@ -287,7 +280,7 @@ object OrekiPelle {
      *   ④ 佩勒升级（keepAutobuyers 优先）；
      *   ⑤ 主动按一次大坍缩拿真实 IP（_pulseDoomedCrunch），再买满大坍缩间隔；
      *   ⑥ 末日循环（_maybeArmageddon）：keepAutobuyers 已买且间隔打满 ⇒ 立刻大灾变，
-     *      否则等反物质指数停滞 DOOM_STALL_MS 再大灾变。
+     *      否则本轮达到未破限的反物质上限后才结算残余。
      *
      * 为什么 ② 是命脉：进 Doom 后原版会把反物质维度自动购买器关掉
      * （AntimatterDimensionAutobuyerState.g() 的 Pelle.isDisabled(...) 判断），
@@ -316,7 +309,6 @@ object OrekiPelle {
                 val ok = doom()
                 if (ok) {
                     doomedAt = now
-                    lastDoomArmAt = 0L
                     Log.i(TAG, "Pelle 毁灭已进入（原版 initializeRun）")
                 }
                 logLimited("Pelle unlocked, doom ok=" + ok)
@@ -336,10 +328,10 @@ object OrekiPelle {
             // ④ 佩勒升级：keepAutobuyers（th3.h，id2，5e6 碎片）优先，避免碎片被别的单次项花掉
             if (buyUpgrades()) acted = true
             // ⑤ 拉满大坍缩间隔所需的真实 IP（末日态只能靠自己按大坍缩）
-            if (pulseDoomedCrunch(now)) acted = true
+            if (pulseDoomedCrunch(now)) return true
             if (buyCrunchIntervals(now)) acted = true
             // ⑥ 末日循环必须最后（先买、后末日）
-            if (maybeArmageddon(now)) acted = true
+            if (maybeArmageddon()) acted = true
 
             logLimited(
                 "Pelle doomed phase=" + doomPhase + " remnants=" + remnants() +
@@ -465,7 +457,7 @@ object OrekiPelle {
      * 大灾变 —— 原版开 Break 的第三个前提就是 Autobuyer.bigCrunch.hasMaxedInterval
      * （Web reality.js:749-752），空转大灾变只会白白清掉 DT/TP/膨胀升级。
      */
-    private fun maybeArmageddon(now: Long): Boolean {
+    private fun maybeArmageddon(): Boolean {
         return try {
             if (GameApi.isBroken()) {
                 doomPhase = "broken"
@@ -475,10 +467,6 @@ object OrekiPelle {
                 doomPhase = "wait-remnants"
                 return false
             }
-            if (lastDoomArmAt != 0L && now - lastDoomArmAt < DOOM_ARMAGEDDON_MIN_MS) {
-                doomPhase = "cooldown"
-                return false
-            }
             if (keepAutobuyersBought()) {
                 val crunch = GameApi.crunchState()
                 val maxed = crunch != null && GameApi.crunchMaxedInterval(crunch)
@@ -486,26 +474,13 @@ object OrekiPelle {
                     doomPhase = "max-interval"
                     return false
                 }
-            } else {
-                // 还没买到 keepAutobuyers：等反物质指数停滞（本轮产量到顶）再换成遗迹碎片
-                val amExp = GameApi.antimatterExponent()
-                if (doomAmExpPeakAt == 0L || amExp > doomAmExpPeak + 0.25) {
-                    doomAmExpPeak = amExp
-                    doomAmExpPeakAt = now
-                    doomPhase = "grow"
-                    return false
-                }
-                if (now - doomAmExpPeakAt < DOOM_STALL_MS) {
-                    doomPhase = "grow"
-                    return false
-                }
+            } else if (!GameApi.canBigCrunch()) {
+                doomPhase = "grow"
+                return false
             }
             doomPhase = "armageddon"
             val beforeBreak = GameApi.isBroken()
             val ok = armageddon()
-            lastDoomArmAt = now
-            doomAmExpPeak = 0.0
-            doomAmExpPeakAt = 0L
             if (ok && !beforeBreak && GameApi.isBroken()) {
                 Log.i(TAG, "doomed armageddon → 原版 finishProcessReality 已置 break，反物质可越过 1.8e308")
             }
