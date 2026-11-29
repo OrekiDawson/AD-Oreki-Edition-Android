@@ -183,8 +183,6 @@ def analyze(rows: list[dict[str, Any]]) -> dict[str, Any]:
         ("Big Crunch", "Break observed"),
         ("Break observed", "ID purchased"),
         ("ID purchased", "IC completed"),
-        ("IC completed", "Replicanti unlocked"),
-        ("Replicanti unlocked", "Eternity"),
     ):
         if earlier in first and later in first and first[later]["monotonic_ms"] < first[earlier]["monotonic_ms"]:
             conflicts.append({"earlier": earlier, "later": later,

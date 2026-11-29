@@ -91,6 +91,22 @@ class EarlyPacingAnalysisTests(unittest.TestCase):
         for forbidden in ("720", "900", "1080", "1320", "1800", "2100"):
             self.assertNotIn(f'"{forbidden}"', source)
 
+    def test_persisted_replicanti_observation_after_eternity_is_not_an_order_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = []
+            for i, payload in enumerate((
+                save(ad1=1, ip=1, infinities=1, normal=2, id1=1, ic=1, et=1),
+                save(ad1=1, ip=1, infinities=1, normal=2, id1=1, ic=1, repl=True, et=1),
+            )):
+                path = root / f"{i}.json"
+                path.write_text(json.dumps(payload))
+                rows.append({"monotonic_ms": i * 1000.0, "wall_utc": f"t{i}", "player": str(path)})
+            result = analyze(rows)
+        self.assertEqual(result["order_conflicts"], [])
+        self.assertNotIn("Replicanti unlocked", result["missing"])
+        self.assertNotIn("Eternity", result["missing"])
+
 
 if __name__ == "__main__":
     unittest.main()

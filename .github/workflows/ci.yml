@@ -393,23 +393,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "53e22137b966d7cbfdc8eec576f738394d817f37"
-          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46281313945")"
-          jq -e '
-            .path == ".github/workflows/ci.yml" and
-            .event == "workflow_dispatch" and
-            .status == "completed" and
-            .head_sha == "53e22137b966d7cbfdc8eec576f738394d817f37" and
-            .head_branch == "r133/android-pace-candidate"
-          ' <<< "$run" >/dev/null
-          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46281313945/jobs?per_page=100")"
-          jq -e '
-            any(.jobs[]; .head_sha == "53e22137b966d7cbfdc8eec576f738394d817f37" and
-              .name == "Source checks (no proprietary APK baseline)" and
-              .status == "completed" and .conclusion == "success")
-          ' <<< "$jobs" >/dev/null
-          echo "PASS: exact Source checks receipt 46281313945"
+          source_sha=53e22137b966d7cbfdc8eec576f738394d817f37
+          run_id=46281313945
+          test "$(git rev-parse HEAD)" = "$source_sha"
+          mkdir -p pace-evidence
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > pace-evidence/source-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+            > pace-evidence/source-jobs.json
+          python3 scripts/verify_pace_source_receipt.py \
+            --run-json pace-evidence/source-run.json \
+            --jobs-json pace-evidence/source-jobs.json \
+            --result-file pace-evidence/receipt.json \
+            --repository "$GITHUB_REPOSITORY" \
+            --workflow-id 415873832 \
+            --workflow-path .github/workflows/ci.yml \
+            --run-id "$run_id" \
+            --run-attempt 1 \
+            --run-conclusion failure \
+            --source-sha "$source_sha" \
+            --branch r133/android-pace-candidate \
+            --job-name 'Source checks (no proprietary APK baseline)'
+      - name: Upload non-secret receipt result
+        uses: actions/upload-artifact@v7
+        with:
+          name: r133-pace-source-receipt
+          path: pace-evidence/receipt.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Explain protected build boundary
         run: |
-          echo "::notice::The full non-publish APK/API37 path requires the existing private build-input authorization."
-          echo "::notice::No release, public APK upload, signing secret, or secret-permission change is performed here."
+          echo '::notice::The exact Source checks receipt passed; APK build, short smoke and directed stage remain BLOCKED/NOT RUN.'
+          echo '::notice::The full path requires an isolated protected runner with the existing private build-input authorization.'
+          echo '::notice::No release, public APK upload, production signing secret, or secret-permission change is performed here.'

@@ -6,6 +6,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/r133-pace-candidate-nonpublish.yml"
+CI_WORKFLOW = ROOT / ".github/workflows/ci.yml"
 SOURCE = "53e22137b966d7cbfdc8eec576f738394d817f37"
 
 
@@ -14,6 +15,7 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.text = WORKFLOW.read_text(encoding="utf-8")
         cls.workflow = yaml.safe_load(cls.text)
+        cls.ci_text = CI_WORKFLOW.read_text(encoding="utf-8")
 
     def test_reusable_workflow_cannot_define_concurrency(self):
         self.assertNotIn("\nconcurrency:\n", self.text)
@@ -40,6 +42,24 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
         self.assertIn('EXPECTED_SOURCE_CI_RUN_ID: "46281313945"', self.text)
         self.assertIn('[[ "$SOURCE_CI_RUN_ID" == "$EXPECTED_SOURCE_CI_RUN_ID" ]]', self.text)
         self.assertNotIn("697435f2baaf8dc9507d0e17f6ca8e82e5b206f8", self.text)
+
+    def test_registered_ci_uses_offline_identity_verifier(self):
+        for value in (
+            "scripts/verify_pace_source_receipt.py",
+            "--workflow-id 415873832",
+            "--run-attempt 1",
+            "--run-conclusion failure",
+            "--source-sha \"$source_sha\"",
+            "--branch r133/android-pace-candidate",
+            "--job-name 'Source checks (no proprietary APK baseline)'",
+            "name: r133-pace-source-receipt",
+            "APK build, short smoke and directed stage remain BLOCKED/NOT RUN",
+        ):
+            with self.subTest(value=value):
+                self.assertIn(value, self.ci_text)
+        self.assertNotIn("uses: ./.github/workflows/r133-pace-candidate-nonpublish.yml", self.ci_text)
+        self.assertNotIn("environment: android-signing", self.ci_text[self.ci_text.index("  pace-candidate-nonpublish:"):])
+        self.assertNotIn("secrets.", self.ci_text[self.ci_text.index("  pace-candidate-nonpublish:"):])
 
     def test_build_is_explicitly_unsigned_and_not_delivery_eligible(self):
         self.assertIn("environment: android-candidate", self.text)
@@ -110,6 +130,18 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
                 self.assertIn(value, self.text)
         self.assertNotIn("run-as", self.text)
         self.assertNotIn("savestates/", self.text)
+
+    def test_fresh_smoke_accepts_start_dialog_and_uses_monotonic_infinity(self):
+        for value in (
+            "uiautomator dump /sdcard/r133-pace-ui.xml",
+            "('开始游戏', '确定', 'OK')",
+            "shell input tap $tap",
+            "(x.get('infinities') or 0) > 0",
+        ):
+            with self.subTest(value=value):
+                self.assertIn(value, self.text)
+        directed = self.text[self.text.index("Run directed 35-40 minute"):]
+        self.assertNotIn("(x.get('bigCrunches') or 0) > 0", directed)
 
 
 if __name__ == "__main__":
