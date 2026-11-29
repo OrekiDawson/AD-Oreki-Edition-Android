@@ -825,6 +825,10 @@ jobs:
       RETRY_CHANNEL: ${{ needs.resolve.outputs.retry_channel }}
       RETRY_FROM_RUN_ID: ${{ needs.resolve.outputs.retry_from_run_id }}
     steps:
+      - name: Require trusted local delivery before writing stable channels
+        run: |
+          echo '::error::BLOCKED：可信本机 Runner 尚未接入，无法为当前 APK 和 idsig 提供本地渠道回执。'
+          exit 1
       - name: Checkout exactly the audited uploader commit
         uses: actions/checkout@v7
         with:

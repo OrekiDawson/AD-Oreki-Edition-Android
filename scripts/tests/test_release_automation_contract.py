@@ -125,6 +125,8 @@ class ReleaseAutomationContractTests(unittest.TestCase):
     def test_missing_local_receipt_blocks_stable_promotion(self):
         self.assertNotIn("--prerelease=false", self.release)
         steps = self.release_doc["jobs"]["publish"]["steps"]
+        self.assertEqual(steps[0]["name"], "Require trusted local delivery before writing stable channels")
+        self.assertIn("exit 1", steps[0]["run"])
         finalize = next(step["run"] for step in steps if step["name"] == "Record hosted delivery and the missing local receipt")
         self.assertIn("report['release_status'] = 'BLOCKED'", finalize)
         self.assertIn("if not report['summary']['four_channel_complete']:", finalize)
