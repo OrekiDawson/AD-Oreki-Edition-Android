@@ -43,6 +43,12 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
         self.assertIn('"unsigned-release-experiment-explicit"', self.text)
         self.assertIn("'delivery_eligible': False", self.text)
         self.assertIn("'release_eligible': False", self.text)
+        self.assertIn("'distribution_eligible': False", self.text)
+        self.assertIn("ephemeral-v3-test-only", self.text)
+        self.assertIn("apksigner", self.text)
+        self.assertIn("rm -rf evidence", self.text)
+        self.assertNotIn("actions/download-artifact", self.text)
+        self.assertNotIn("name: r133-pace-candidate-unsigned", self.text)
 
     def test_private_inputs_are_pinned_and_extracted_safely(self):
         for value in (
@@ -71,6 +77,17 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertNotIn(value, self.text)
 
+    def test_directed_stage_is_separate_from_short_smoke(self):
+        inputs = self.workflow["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["directed_seconds"]["default"], "2250")
+        self.assertIn("(( DIRECTED_SECONDS >= 2100 && DIRECTED_SECONDS <= 2400 ))", self.text)
+        self.assertIn("short-smoke.jsonl", self.text)
+        self.assertIn("directed.jsonl", self.text)
+        self.assertIn("first_break_wall_s", self.text)
+        self.assertIn("first_eternity_wall_s", self.text)
+        self.assertIn("directed window ended before first Break", self.text)
+        self.assertIn("directed window ended before first Eternity", self.text)
+
     def test_fresh_smoke_clears_only_hosted_app_data_and_checks_real_events(self):
         for value in (
             "system-images;android-37.0;google_apis;x86_64",
@@ -78,10 +95,9 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
             "/data/data/$PACKAGE/files/player.json",
             "tutorialActive",
             "tutorialState",
-            "samples.jsonl",
-            "distinct_lastUpdate",
+            "short-smoke.jsonl",
+            "directed.jsonl",
             "FATAL EXCEPTION",
-            "fresh-game-smoke.json",
         ):
             with self.subTest(value=value):
                 self.assertIn(value, self.text)
