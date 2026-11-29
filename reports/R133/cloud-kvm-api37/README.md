@@ -20,6 +20,7 @@ f7ac3f0bd6595be2de2c6c10fde9b52f756df07d R133：增加 Android 云端 KVM API 37
 3ffcf69839209abc535ef611661465eba6c194c8 R133：修正云端冒烟 SDK 许可与路径
 799e070289bfba4f913ab80208770f159734e585 R133：稳定云端冒烟前台窗口判定
 4e35b8a63addaa1083270445a46a1e25d15be67e R133：归档最终云端 KVM API 37 通过证据
+cb5fc2c0991b61bbb3f06d1af946808a7a7b79bf R133：绑定云端冒烟到 Android 主线基线
 ```
 
 ## Result
