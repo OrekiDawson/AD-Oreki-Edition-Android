@@ -81,6 +81,19 @@ jobs:
       - name: Install pinned API 37 SDK packages and emulator
         run: |
           set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
+          export ANDROID_SDK_ROOT="$sdk_root"
+          export ANDROID_HOME="$sdk_root"
+          if [[ -x "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            export PATH="$HOME/android-sdk/cmdline-tools/latest/bin:$HOME/android-sdk/platform-tools:$PATH"
+          elif [[ -x "$sdk_root/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            export PATH="$sdk_root/cmdline-tools/latest/bin:$sdk_root/platform-tools:$PATH"
+          else
+            echo '::error::sdkmanager is unavailable on the hosted runner'
+            find "$HOME" -path '*/cmdline-tools/*/bin/sdkmanager' -type f -print 2>/dev/null | head -20 || true
+            exit 1
+          fi
+          yes | sdkmanager --licenses >/dev/null
           sdkmanager --install \
             'platform-tools' \
             'emulator' \
