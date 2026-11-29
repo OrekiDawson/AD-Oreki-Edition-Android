@@ -345,10 +345,10 @@ object OrekiEcAutomation {
         GameApi.compareToDouble(GameApi.realitiesValue(), 0.0)?.let { it > 0 } ?: false
 
     /** 按阶段目标顺序取最小未满足关号（1..12）；全部满足返回 0。 */
-    private fun nextTargetId(): Int {
+    internal fun nextTargetId(): Int {
         val afterReality = afterFirstReality()
         for (id in ecTargetOrder(afterReality)) {
-            val challengeObj = Abi.challenge(id) ?: continue
+            val challengeObj = Abi.challenge(id) ?: return id
             val completions = Abi.completions(challengeObj) ?: return id
             val max = Abi.maxCompletions(challengeObj) ?: return id
             if (completions < ecRequiredCompletions(id, max, afterReality)) return id

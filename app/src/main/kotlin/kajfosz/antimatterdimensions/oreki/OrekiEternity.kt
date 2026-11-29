@@ -86,14 +86,7 @@ object OrekiEternity {
     @JvmStatic
     private fun buyNormalStudies() {
         try {
-            var targetEc = 0
-            for (id in 1..12) {
-                val challenge = eternityChallenge(id)
-                if (challenge == null || !challengeCompleted(challenge)) {
-                    targetEc = id
-                    break
-                }
-            }
+            val targetEc = OrekiEcAutomation.nextTargetId()
 
             val column = if (targetEc == 4 || targetEc == 8) 123 else 121
             var path = 71
@@ -139,7 +132,8 @@ object OrekiEternity {
             // 前置链，再购买普通目标列；否则每轮退出后的 11/21/31 树会先占满
             // 普通列，深层入口继续等待到下一轮。
             val studyIdsToSeed =
-                if (shouldSeedDilationPrerequisite(targetEc, eternityChallengeCompletions())) {
+                if (targetEc == 0) {
+                    // DS1 仍由原版检查 EC11/EC12、研究和资源。
                     setOf(231, 233)
                 } else {
                     deepEcStudyIds(targetEc)
@@ -211,30 +205,6 @@ object OrekiEternity {
         targetEcId == 9 -> ec9Prerequisites
         targetEcId in 10..12 -> ec10To12Prerequisites
         else -> emptySet()
-    }
-
-    /** EC1–EC12 全部完成后，DS1 仍要求至少购买 231–234 中的一项。 */
-    @JvmStatic
-    fun shouldSeedDilationPrerequisite(
-        targetEcId: Int,
-        completions: List<Int>?,
-    ): Boolean =
-        targetEcId == 0 && completions != null && completions.size == 12 &&
-            completions.all { it >= 5 }
-
-    private fun eternityChallengeCompletions(): List<Int>? {
-        val completions = ArrayList<Int>(12)
-        for (id in 1..12) {
-            val challenge = eternityChallenge(id) ?: return null
-            completions.add(
-                try {
-                    challenge.javaClass.getMethod("I").invoke(challenge) as Int
-                } catch (_: Throwable) {
-                    return null
-                },
-            )
-        }
-        return completions
     }
 
     /**
@@ -356,21 +326,7 @@ object OrekiEternity {
             return false
         }
         val unlocked = invokeInt(state, "f")
-        if (unlocked <= 0) {
-            sEcHoldTtl = 0
-            return false
-        }
-        val challenge = eternityChallenge(unlocked)
-        if (challenge == null) {
-            sEcHoldTtl = 0
-            return false
-        }
-        try {
-            if (challengeCompleted(challenge)) {
-                sEcHoldTtl = 0
-                return false
-            }
-        } catch (_: ReflectiveOperationException) {
+        if (unlocked <= 0 || unlocked != OrekiEcAutomation.nextTargetId()) {
             sEcHoldTtl = 0
             return false
         }
