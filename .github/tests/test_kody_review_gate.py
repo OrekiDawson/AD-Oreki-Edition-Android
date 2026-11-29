@@ -8,7 +8,8 @@ from pathlib import Path
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "kody-review-gate.yml"
 TEXT = WORKFLOW.read_text(encoding="utf-8")
-ANDROID_CHECKER_SHA256 = "c701ef8244ee4154110e1b94db39ed2f658988f48f67433fa1571ed6662e2081"
+WEB_SHA = "ed1246fa15bc05084dcb21dab2e3321f95364d3b"
+SCRIPT_SHA256 = "f29ceb9761ecf88edb965f55b80fe8c8b88d39c330084a5a97f0ec136134413f"
 
 
 class KodyReviewGateContractTests(unittest.TestCase):
@@ -25,19 +26,12 @@ class KodyReviewGateContractTests(unittest.TestCase):
         # The implementation checks out nothing and reads all state through APIs.
         self.assertNotRegex(TEXT, re.compile(r"(?m)^\s*-\s+name:.*checkout", re.IGNORECASE))
 
-    def test_local_checker_is_exactly_pinned(self):
-        self.assertIn(f"ANDROID_CHECKER_SHA256: {ANDROID_CHECKER_SHA256}", TEXT)
-        self.assertIn('checker=".github/kody/check_kody_review.sh"', TEXT)
+    def test_shared_checker_is_immutable_and_checksum_verified(self):
+        self.assertIn(f"WEB_SHA: {WEB_SHA}", TEXT)
+        self.assertIn(f"WEB_SCRIPT_SHA256: {SCRIPT_SHA256}", TEXT)
+        self.assertIn("scripts/check_kody_review.sh?ref=$WEB_SHA", TEXT)
         self.assertIn('sha256sum --check --status', TEXT)
         self.assertIn('wc -c < "$checker"', TEXT)
-        self.assertNotIn('WEB_SOURCE', TEXT)
-
-    def test_local_checker_prefers_success_over_later_skipped(self):
-        checker = (WORKFLOW.parents[1] / "kody/check_kody_review.sh").read_text(encoding="utf-8")
-        self.assertIn('select(.conclusion == "success")', checker)
-        self.assertIn('select(.conclusion == "skipped")', checker)
-        self.assertLess(checker.index('select(.conclusion == "success")'),
-                        checker.index('select(.conclusion == "skipped")'))
 
     def test_official_receipt_and_head_are_required_by_shared_checker(self):
         self.assertIn("github.event.check_run.app.id == 413034", TEXT)
