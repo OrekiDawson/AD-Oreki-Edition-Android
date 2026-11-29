@@ -1,0 +1,284 @@
+name: R133 Android cloud KVM API 37 smoke
+
+'on':
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful Android candidate build run ID (empty means OS boot/ADB proof only)
+        required: false
+        default: '46167812809'
+        type: string
+      expected_apk_sha256:
+        description: Expected APK SHA-256 when candidate_run_id is supplied
+        required: false
+        default: 32e5553f0562a8d4c9d6bdea3ead3fa1384faf2c9643bf452a1cdd8a9c579a91
+        type: string
+  push:
+    branches:
+      - r133/android-cloud-kvm-api37
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: r133-android-cloud-kvm-api37-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SYSTEM_IMAGE: system-images;android-37.0;google_apis;x86_64
+  PACKAGE: net.oreki.antimatterdimensions
+  MAIN_ACTIVITY: kajfosz.antimatterdimensions.MainActivity
+  AVD_NAME: r133-cloud-api37
+
+jobs:
+  capability-smoke:
+    name: Hosted KVM and API 37 headless boot
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Record hosted runner and source identity
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-evidence
+          {
+            echo "github_run_id=$GITHUB_RUN_ID"
+            echo "github_run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "github_sha=$GITHUB_SHA"
+            echo "github_ref=$GITHUB_REF"
+            echo "runner_os=${ImageOS:-unknown}"
+            echo "runner_arch=$(uname -m)"
+            echo "kernel=$(uname -r)"
+            date --iso-8601=seconds | sed 's/^/started_at=/'
+          } | tee smoke-evidence/runner.txt
+
+      - name: Enable and prove KVM device and acceleration
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          {
+            echo 'dev_kvm:'
+            ls -l /dev/kvm
+            test -r /dev/kvm
+            test -w /dev/kvm
+            echo 'kvm_ok=true'
+            echo 'kvm_module:'
+            lsmod | grep -E '^kvm' || true
+            echo 'cpu_flags:'
+            grep -m1 -oE '(^| )(vmx|svm)( |$)' /proc/cpuinfo || true
+            echo 'groups:'
+            id
+          } 2>&1 | tee smoke-evidence/kvm.txt
+          grep -Fq 'kvm_ok=true' smoke-evidence/kvm.txt
+
+      - name: Install pinned API 37 SDK packages and emulator
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            'platform-tools' \
+            'emulator' \
+            'platforms;android-37.0' \
+            'build-tools;37.0.0' \
+            "$SYSTEM_IMAGE"
+          sdkmanager --list_installed | tee smoke-evidence/sdk-packages.txt
+          grep -Fq "$SYSTEM_IMAGE" smoke-evidence/sdk-packages.txt
+          test -x "$ANDROID_SDK_ROOT/emulator/emulator"
+          test -x "$ANDROID_SDK_ROOT/platform-tools/adb"
+
+      - name: Create isolated headless API 37 AVD
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd \
+            --force \
+            --name "$AVD_NAME" \
+            --package "$SYSTEM_IMAGE" \
+            --device pixel_7_pro
+          printf '%s\n' \
+            'hw.cpu.ncore=4' \
+            'hw.ramSize=3072M' \
+            'hw.heapSize=512M' \
+            'hw.keyboard=yes' \
+            >> "$ANDROID_AVD_HOME/$AVD_NAME.avd/config.ini"
+          avdmanager list avd | tee smoke-evidence/avd-list.txt
+          grep -Fq "$AVD_NAME" smoke-evidence/avd-list.txt
+
+      - name: Validate optional non-production APK source
+        id: apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id || '46167812809' }}
+          EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_apk_sha256 || '32e5553f0562a8d4c9d6bdea3ead3fa1384faf2c9643bf452a1cdd8a9c579a91' }}
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-evidence
+          if [[ -z "$CANDIDATE_RUN_ID" ]]; then
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo 'APK NOT RUN: no candidate_run_id supplied; this run proves OS boot/ADB only.' \
+              | tee smoke-evidence/apk.txt
+            exit 0
+          fi
+          [[ "$CANDIDATE_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID")"
+          jq -e --arg path .github/workflows/candidate-unified.yml \
+            '.path == $path and .conclusion == "success"' <<< "$run" >/dev/null
+          artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID/artifacts?per_page=100")"
+          artifact_id="$(jq -er '.artifacts[] | select(.name == "ad-oreki-candidate" and .expired == false) | .id' <<< "$artifacts")"
+          {
+            echo "available=true"
+            echo "candidate_run_id=$CANDIDATE_RUN_ID"
+            echo "artifact_id=$artifact_id"
+            echo "apk_sha256=$EXPECTED_SHA"
+          } | tee smoke-evidence/apk.txt
+          {
+            echo 'available=true'
+            echo "apk_sha256=$EXPECTED_SHA"
+            echo "artifact_id=$artifact_id"
+            echo "candidate_run_id=$CANDIDATE_RUN_ID"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Launch API 37, prove ADB, and download optional APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_AVAILABLE: ${{ steps.apk.outputs.available }}
+          EXPECTED_APK_SHA: ${{ steps.apk.outputs.apk_sha256 }}
+          ARTIFACT_ID: ${{ steps.apk.outputs.artifact_id }}
+          CANDIDATE_RUN_ID: ${{ steps.apk.outputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          export ANDROID_SERIAL=emulator-5554
+          emulator_log="$GITHUB_WORKSPACE/smoke-evidence/emulator.log"
+          mkdir -p candidate-zip candidate
+          nohup "$ANDROID_SDK_ROOT/emulator/emulator" \
+            -avd "$AVD_NAME" \
+            -port 5554 \
+            -no-window \
+            -no-audio \
+            -no-boot-anim \
+            -no-snapshot \
+            -gpu swiftshader_indirect \
+            -accel on \
+            > "$emulator_log" 2>&1 &
+          booted=false
+          for _ in $(seq 1 150); do
+            if [[ "$(adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
+              booted=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$booted" != true ]]; then
+            tail -120 "$emulator_log" || true
+            echo '::error::API 37 emulator did not finish booting within 300 seconds'
+            exit 1
+          fi
+          adb -s "$ANDROID_SERIAL" wait-for-device
+          test "$(adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed | tr -d '\r')" = 1
+          {
+            echo 'adb_devices:'
+            adb devices -l
+            echo 'boot_completed=1'
+            printf 'ro.build.version.sdk='
+            adb -s "$ANDROID_SERIAL" shell getprop ro.build.version.sdk | tr -d '\r'
+            printf 'ro.build.version.release='
+            adb -s "$ANDROID_SERIAL" shell getprop ro.build.version.release | tr -d '\r'
+            printf 'ro.product.cpu.abi='
+            adb -s "$ANDROID_SERIAL" shell getprop ro.product.cpu.abi | tr -d '\r'
+            printf 'ro.kernel.qemu='
+            adb -s "$ANDROID_SERIAL" shell getprop ro.kernel.qemu | tr -d '\r'
+            printf 'qemu_avd='
+            adb -s "$ANDROID_SERIAL" shell getprop ro.boot.qemu.avd_name | tr -d '\r'
+            printf 'uptime='
+            adb -s "$ANDROID_SERIAL" shell uptime | tr -d '\r'
+          } 2>&1 | tee smoke-evidence/adb-boot.txt
+          [[ "$(adb -s "$ANDROID_SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')" == 37 ]]
+          grep -Fq 'ro.kernel.qemu=1' smoke-evidence/adb-boot.txt
+
+          if [[ "$APK_AVAILABLE" != true ]]; then
+            printf '%s\n' \
+              'APK: NOT RUN' \
+              'Missing artifact: no non-production candidate_run_id was supplied.' \
+              | tee smoke-evidence/apk-smoke.txt
+            exit 0
+          fi
+
+          curl --fail --silent --show-error --location \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" \
+            --output candidate-zip/artifact.zip
+          unzip -q candidate-zip/artifact.zip -d candidate
+          (cd candidate && sha256sum -c SHA256SUMS.txt)
+          actual="$(sha256sum candidate/antimatter-dimensions.apk | cut -d' ' -f1)"
+          [[ "$actual" == "$EXPECTED_APK_SHA" ]]
+          python3 scripts/enforce_agp_only.py artifact --candidate-dir candidate
+          jq -e --arg sha "$actual" --argjson run "$CANDIDATE_RUN_ID" \
+            '.sha256 == $sha and .candidate_run_id == $run and
+             .package == "net.oreki.antimatterdimensions" and .builder == "AGP"' \
+            candidate/candidate-metadata.json >/dev/null
+          cp candidate/candidate-metadata.json smoke-evidence/candidate-metadata.json
+
+          adb -s "$ANDROID_SERIAL" install -r candidate/antimatter-dimensions.apk \
+            | tee smoke-evidence/install.txt
+          installed_sha="$(adb -s "$ANDROID_SERIAL" shell pm path "$PACKAGE" | tr -d '\r' | sed 's/^package://')"
+          adb -s "$ANDROID_SERIAL" shell sha256sum "${installed_sha#/}" 2>/dev/null \
+            | tee smoke-evidence/installed-apk-sha.txt || true
+          adb -s "$ANDROID_SERIAL" logcat -c
+          adb -s "$ANDROID_SERIAL" shell am force-stop "$PACKAGE"
+          start_output="$(adb -s "$ANDROID_SERIAL" shell am start -W -n "$PACKAGE/$MAIN_ACTIVITY")"
+          printf '%s\n' "$start_output" | tee smoke-evidence/launch.txt
+          grep -Eq 'Status: ok|LaunchState: [0-9]' smoke-evidence/launch.txt
+          pid="$(adb -s "$ANDROID_SERIAL" shell pidof "$PACKAGE" | tr -d '\r')"
+          test -n "$pid"
+          resumed="$(adb -s "$ANDROID_SERIAL" shell dumpsys activity activities \
+            | grep -m1 -E 'mResumedActivity|topResumedActivity' || true)"
+          printf 'pid=%s\n%s\n' "$pid" "$resumed" | tee smoke-evidence/process.txt
+          grep -Fq "$PACKAGE" smoke-evidence/process.txt
+          sleep 5
+          test -n "$(adb -s "$ANDROID_SERIAL" shell pidof "$PACKAGE" | tr -d '\r')"
+          adb -s "$ANDROID_SERIAL" exec-out screencap -p > smoke-evidence/api37-screen.png
+          test "$(stat -c %s smoke-evidence/api37-screen.png)" -gt 20000
+          adb -s "$ANDROID_SERIAL" logcat -d -v threadtime > smoke-evidence/logcat.txt
+          if grep -Eq 'FATAL EXCEPTION|Process: net\.oreki\.antimatterdimensions|VerifyError|ClassNotFoundException' smoke-evidence/logcat.txt; then
+            grep -E -C 4 'FATAL EXCEPTION|Process: net\.oreki\.antimatterdimensions|VerifyError|ClassNotFoundException' \
+              smoke-evidence/logcat.txt || true
+            echo '::error::Production package crashed during hosted API 37 smoke'
+            exit 1
+          fi
+          {
+            echo 'status=PASS'
+            echo "apk_sha256=$EXPECTED_APK_SHA"
+            echo "installed_package=$PACKAGE"
+            echo "pid=$pid"
+            echo "resumed=$resumed"
+            echo 'install=PASS'
+            echo 'launch=PASS'
+            echo 'five_second_process_liveness=PASS'
+            echo 'crash_scan=PASS'
+          } | tee smoke-evidence/apk-smoke.txt
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: r133-cloud-kvm-api37-evidence
+          path: smoke-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Stop hosted emulator
+        if: always()
+        run: |
+          adb -s emulator-5554 emu kill >/dev/null 2>&1 || true
+          pkill -f 'emulator.*-avd r133-cloud-api37' || true
+          true
