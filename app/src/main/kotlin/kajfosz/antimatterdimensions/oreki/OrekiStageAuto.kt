@@ -1001,6 +1001,25 @@ object OrekiStageAuto {
     /** 当前 IP 余额（BigDouble 引用）。 */
     private fun ipBalance(): Any? = GameApi.currencyValue(GameApi.ipCurrency())
 
+    private fun crunchCanAdvanceBreak(crunch: Any): Boolean {
+        if (GameApi.crunchMaxedInterval(crunch)) {
+            val infinities = cmp(GameApi.infinities(), MIN_INFINITIES_BEFORE_AUTO_BREAK.toDouble())
+            return infinities != null && infinities < 0
+        }
+        val cost = GameApi.crunchCost(crunch)
+        if (!cost.isFinite() || cost <= 0.0 || cost == Double.MAX_VALUE) return false
+        val balance = ipBalance()
+        val balanceComparison = cmp(balance, cost) ?: return false
+        if (balanceComparison >= 0) return false
+
+        val gain = GameApi.gainedInfinityPoints()
+        if ((cmp(gain, 0.0) ?: 0) <= 0) return false
+        // At the cap, several legal crunches may be needed to afford an interval upgrade.
+        if (amAtCap()) return true
+        val shortfall = GameApi.subtractBigDouble(GameApi.bigDouble(cost), balance)
+        return (compareBigDoubles(gain, shortfall) ?: -1) >= 0
+    }
+
     /** 比较 BigDouble 与字面量：< 0 / 0 / > 0，无法比较时返回 null。 */
     private fun cmp(a: Any?, b: Double): Int? = GameApi.compareToDouble(a, b)
 
@@ -1909,9 +1928,6 @@ object OrekiStageAuto {
     private var lastManagedCrunchAtMs = 0L
     /** [R121-01] Break 恢复提前结算所属的调度 Tick，防止逐帧重复清零。 */
     private var lastBreakRecoverySettleTickId = 0L
-    /** [R121-01] Break 恢复提前结算的 30 秒最小间隔，给 Break 购买与 x0 留出多个调度 Tick。 */
-    private var lastBreakRecoverySettleAtMs = 0L
-    private const val BREAK_RECOVERY_SETTLE_MIN_INTERVAL_MS = 30_000L
 
     /** [R117-01-02c P0-1] 30 秒心跳探针的最近打印时刻。 */
     private var lastCrunchProbeAtMs = 0L
@@ -2811,7 +2827,6 @@ object OrekiStageAuto {
             if (GameApi.isDoomed()) return
             val crunch = GameApi.crunchState() ?: return
             if (!GameApi.crunchUnlocked(crunch)) return // 未解锁不动
-            if (GameApi.isBroken()) lastBreakRecoverySettleAtMs = 0L
 
             // [PR #179 Kody·critical] 冷启动先用持久化标记重建所有权/暂停判定：
             // 首次无限后、break 前重启时两字段都是内存默认 false，否则 pre-break 兜底与
@@ -2847,10 +2862,6 @@ object OrekiStageAuto {
             // [R117-01-02c P0-1] 30 秒只读心跳探针：记录受管坍缩是否真的按 maxAM 结算。
             maybeLogCrunchProbe()
 
-            // [R121-01 P1] EC 完成后 Break 会由原版重置。此时若投影 IP 已远高于
-            // 恢复 Break 所需的 32767 IP，却继续等待完整 600 秒成长窗口，会把
-            // 每个 EC 切换拉长到约 9 分钟。现实重置同样会清空 Break。
-            // 挑战外、不能永恒且原版允许坍缩时提前结算，随后仍走原版 Break 购买。
             val afterReality = (GameApi.compareToDouble(GameApi.realitiesValue(), 0.0) ?: 0) > 0
             // A Reality reset can leave the managed crunch window active after Break is restored.
             // Collect a full Eternity's worth of IP as soon as the original reward supports it.
@@ -2864,12 +2875,8 @@ object OrekiStageAuto {
                 lastManagedCrunchAtMs = System.currentTimeMillis()
                 return
             }
-            val breakRecoveryNowMs = android.os.SystemClock.elapsedRealtime()
             if (managedConfigTickId > 0L &&
                 managedConfigTickId != lastBreakRecoverySettleTickId &&
-                (lastBreakRecoverySettleAtMs == 0L ||
-                    breakRecoveryNowMs - lastBreakRecoverySettleAtMs >=
-                    BREAK_RECOVERY_SETTLE_MIN_INTERVAL_MS) &&
                 !takeoverBlockedByPolicy &&
                 OrekiCrunchPolicy.shouldSettleBreakRecovery(
                     hasReachedEternityOrReality = afterReality || hasReachedEternityLayer(),
@@ -2877,18 +2884,13 @@ object OrekiStageAuto {
                     inChallenge = GameApi.inAnyChallenge(),
                     canBigCrunch = GameApi.canBigCrunch(),
                     canEternity = GameApi.canEternity(),
-                    gainedIpLog10 = GameApi.log10BigDouble(GameApi.gainedInfinityPoints()),
+                    canAdvanceBreak = { crunchCanAdvanceBreak(crunch) },
                 )
             ) {
                 if (settleCrunch("break-recovery-ip-ready")) {
                     lastBreakRecoverySettleTickId = managedConfigTickId
-                    lastBreakRecoverySettleAtMs = breakRecoveryNowMs
                     lastManagedCrunchAtMs = System.currentTimeMillis()
-                    Log.i(
-                        TAG_AU4C,
-                        "managed crunch fired (break-recovery ip-ready, thresholdLog10=" +
-                            OrekiCrunchPolicy.BREAK_RECOVERY_IP_LOG10 + ")",
-                    )
+                    Log.i(TAG_AU4C, "managed crunch fired (break-recovery)")
                     return
                 }
             }

@@ -12,25 +12,24 @@ class OrekiBreakRecoveryTest {
         inChallenge: Boolean = false,
         canBigCrunch: Boolean = true,
         canEternity: Boolean = false,
-        gain: Double? = 16.31,
+        canAdvanceBreak: () -> Boolean = { true },
     ): Boolean = OrekiCrunchPolicy.shouldSettleBreakRecovery(
         hasReachedEternityOrReality = hasReachedEternityOrReality,
         broken = broken,
         inChallenge = inChallenge,
         canBigCrunch = canBigCrunch,
         canEternity = canEternity,
-        gainedIpLog10 = gain,
+        canAdvanceBreak = canAdvanceBreak,
     )
 
     @Test
-    fun projectedIpAboveBreakCostSettlesEarly() {
+    fun crunchThatAdvancesBreakSettlesEarly() {
         assertTrue(settle())
     }
 
     @Test
-    fun thresholdAndUnknownGainDoNotSettle() {
-        assertFalse(settle(gain = OrekiCrunchPolicy.BREAK_RECOVERY_IP_LOG10 - 0.0001))
-        assertFalse(settle(gain = null))
+    fun crunchThatDoesNotAdvanceBreakDoesNotSettle() {
+        assertFalse(settle(canAdvanceBreak = { false }))
     }
 
     @Test

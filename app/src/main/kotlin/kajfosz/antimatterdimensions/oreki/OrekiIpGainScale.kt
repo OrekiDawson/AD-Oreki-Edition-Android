@@ -72,7 +72,13 @@ object OrekiIpGainScale {
     fun apply(originalDivisor: Double): Double {
         return try {
             val bootstrap = isBootstrapRun()
-            val effective = if (bootstrap) dynamicDivisor(originalDivisor) else originalDivisor
+            val effective = when {
+                !bootstrap -> originalDivisor
+                GameApi.isBroken() && OrekiStageAuto.eternitiesZero() &&
+                    GameApi.compareToDouble(GameApi.realitiesValue(), 0.0) == 0 ->
+                    PRE_REALITY_DIVISOR.coerceAtMost(originalDivisor)
+                else -> dynamicDivisor(originalDivisor)
+            }
             noteCall(originalDivisor, bootstrap, effective)
             effective
         } catch (t: Throwable) {
