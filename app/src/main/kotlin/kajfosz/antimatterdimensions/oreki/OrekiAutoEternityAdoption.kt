@@ -25,9 +25,7 @@ import android.util.Log
  * ## 本类职责（只托管开关，不发起结算、不发资源、不改其它存档字段）
  * · 只观察/写入原版「自动永恒」开关本身（GameApi.autoEternityIsActive / setAutoEternityActive，
  *   后者走原版 AutobuyerState 入口）；
- * · 区分「原版 Reality 复位」与「玩家手动关闭」：MOD 在本现实启用过、之后又变关闭 ⇒ 玩家手动；
- * · 原版复位后把开关补回 true（含应用重启、读档、以及本现实尚未解锁的引导窗口）；
- * · 玩家手动关闭后**粘滞尊重**（userClosed 落盘，直到玩家重新打开），绝不强行重开；
+ * · 托管开启时恢复自动永恒，EC4 入口、IU15 和佩勒由对应阶段策略控制；
  * · 全部判据落盘到 oreki_prefs，不依赖一次性内存标记（应用重启不失效）。
  *
  * ## 语义边界
@@ -36,7 +34,7 @@ import android.util.Log
  * · 自动器未解锁（本现实 eternities < 100，界面无开关）时一般只允许门禁驱动；
  *    **例外 [R117-01-02c P0-4]**：Reality 之后（realities > 0）且本现实 eternities < 100 的窗口，
  *    原版 reset 已把开关置 false 而玩家无法在界面表达意愿，此时由本层写回 true，
- *    保证解锁瞬间自动永恒立即可用；玩家手动关闭（userClosed）与原版总开关关闭仍然优先；
+ *    保证解锁瞬间自动永恒立即可用；
  * · 读不到开关时 fail-closed（不写、不推定）。
  */
 internal object OrekiAutoEternityAdoption {
@@ -44,7 +42,6 @@ internal object OrekiAutoEternityAdoption {
     private const val TAG = "OREKI_ET_ADOPT"
     private const val PREFS = "oreki_prefs"
     private const val KEY_ADOPTED = "oreki.autoEternity.adopted"
-    private const val KEY_USER_CLOSED = "oreki.autoEternity.userClosed"
     private const val KEY_ENABLED_REALITIES = "oreki.autoEternity.enabledRealities"
     private const val KEY_SAVE_ID = "oreki.autoEternity.saveId"
     private const val KEY_EC4_ENTRY_HOLD = "oreki.autoEternity.ec4EntryHold"
@@ -56,9 +53,6 @@ internal object OrekiAutoEternityAdoption {
 
     /** MOD 已把该开关纳入托管（玩家开过 / MOD 写过 true）。落盘。 */
     private var adopted = false
-
-    /** 玩家手动关闭：粘滞，直到玩家重新打开。落盘。 */
-    private var userClosed = false
 
     /** MOD 最近一次成功置 true 时所在的现实序号。落盘。 */
     private var enabledRealities = ""
@@ -163,7 +157,6 @@ internal object OrekiAutoEternityAdoption {
         loaded = true
         try {
             adopted = sp.getBoolean(KEY_ADOPTED, false)
-            userClosed = sp.getBoolean(KEY_USER_CLOSED, false)
             enabledRealities = sp.getString(KEY_ENABLED_REALITIES, "") ?: ""
             saveId = sp.getString(KEY_SAVE_ID, "") ?: ""
             ec4EntryHoldSuppressed = sp.getBoolean(KEY_EC4_ENTRY_HOLD, false)
@@ -177,7 +170,7 @@ internal object OrekiAutoEternityAdoption {
         try {
             sp.edit()
                 .putBoolean(KEY_ADOPTED, adopted)
-                .putBoolean(KEY_USER_CLOSED, userClosed)
+                .remove("oreki.autoEternity.userClosed")
                 .putString(KEY_ENABLED_REALITIES, enabledRealities)
                 .putString(KEY_SAVE_ID, saveId)
                 .putBoolean(KEY_EC4_ENTRY_HOLD, ec4EntryHoldSuppressed)
@@ -296,7 +289,6 @@ internal object OrekiAutoEternityAdoption {
         }
         saveId = current
         adopted = false
-        userClosed = false
         enabledRealities = ""
         ec4EntryHoldSuppressed = false
         lastObservedAutoEternityActive = null
@@ -353,31 +345,22 @@ internal object OrekiAutoEternityAdoption {
         if (!OrekiAutomationScheduler.isEnabled()) return false
         load()
         bindSave()
-        if (!adopted || userClosed) return false
+        if (!adopted) return false
         return !GameApi.autoEternityUnlocked()
     }
 
-    /** 诊断：玩家是否手动关闭过（供日志/报告核对）。 */
+    /** 托管中，原版单项开关不构成永久停用。 */
     @JvmStatic
-    fun userClosedByPlayer(): Boolean {
-        load()
-        // [R119-01 P1] 门禁可能先于 ensure()/driveWhileLocked() 调用：这里同样按存档身份
-        // 重置，避免把上一个存档的 userClosed 带到新存档而误挡 EC 链。
-        bindSave()
-        return userClosed
-    }
+    fun userClosedByPlayer(): Boolean = false
 
     /**
-     * 本开关是否已由托管层接管（已接管 或 玩家明确关闭过）。
-     *
-     * 新档引导层用它在「托管已经建立」之后立即让位：
-     * 否则引导层会在每一帧把玩家刚手动关闭的开关重新打开，违反「玩家手动关闭必须尊重」。
+     * 新档引导层用它在托管建立后让位。
      */
     @JvmStatic
     fun managed(): Boolean {
         load()
         bindSave()
-        return adopted || userClosed
+        return adopted
     }
 
     // ------------------------------------------------------------------ 主状态机
@@ -385,16 +368,7 @@ internal object OrekiAutoEternityAdoption {
     /**
      * 每帧调用：维持原版「自动永恒」开关的托管状态。只写开关，不做任何结算。
      *
-     * 顺序（每条都有真实判据，不猜存档字段）：
-     *   1. MOD 总开关关闭 → 完全不动；
-     *   2. 开关为 true → 记为已接管、清掉 userClosed、记录本现实已启用；
-     *   3. 开关为 false：
-     *      a) 玩家手动关闭过 → 尊重，不再动；
-     *      b) 自动器未解锁 → 不写（由门禁 driveWhileLocked 决定是否驱动）；
-     *      c) 原版自动购买器总开关关闭 → 不写（与 Web 一致）；
-     *      d) 本现实内 MOD 启用过又变关闭 → 判定玩家手动关闭，粘滞尊重；
-     *      e) 未接管过 → 尊重存档原值，不强行打开；
-     *      f) 否则（Reality 复位 / 重启 / 读档后的复位）→ 补回 true（节流 1 秒）。
+     * 托管接管已解锁的自动器，以及现实重置后的锁定窗口。复位与写入失败有独立处理。
      */
     @JvmStatic
     fun ensure() {
@@ -407,6 +381,7 @@ internal object OrekiAutoEternityAdoption {
                 // 保留持久化抑制证据，直到总开关恢复后由真实 EC4 条件决定释放。
                 return
             }
+            if (GameApi.isDoomed() || OrekiIu15Sprint.isActive()) return
             val active = GameApi.autoEternityIsActive()
             if (applyEc4EntryHold(active)) return
             if (shouldClearStaleModSettlementReset(
@@ -426,10 +401,6 @@ internal object OrekiAutoEternityAdoption {
                 var changed = false
                 if (!adopted) {
                     adopted = true
-                    changed = true
-                }
-                if (userClosed) {
-                    userClosed = false
                     changed = true
                 }
                 if (token.isNotEmpty() && enabledRealities != token) {
@@ -464,7 +435,6 @@ internal object OrekiAutoEternityAdoption {
                 GameApi.setAutoEternityActive(true)
                 if (GameApi.autoEternityIsActive() == true) {
                     adopted = true
-                    userClosed = false
                     if (token.isNotEmpty()) enabledRealities = token
                     persist()
                     lastObservedAutoEternityActive = true
@@ -475,49 +445,19 @@ internal object OrekiAutoEternityAdoption {
                 }
                 return
             }
-            if (userClosed) return
-            // [Codex P2] 玩家手动关闭的识别必须排在「原版总开关 / 未解锁」早退**之前**：
-            // 玩家可能先关「自动购买器总开关」再关「自动永恒」；旧顺序会直接 return，
-            // 导致同一现实内的手动关闭没被持久化；若此前经历一次 Reality 复位（token 变化），
-            // 之后解锁时会被误判成「原版复位」而强行重开，违背玩家意愿。
-            // 判据只需：本现实内 MOD 曾经启用过该开关（enabledRealities == token）且现在为关。
-            if (token.isNotEmpty() && enabledRealities == token) {
-                userClosed = true
-                persist()
-                log("user-manual-off detected（本现实已由 MOD 启用过，尊重玩家关闭）realities=" + token)
-                return
-            }
-            // 以下早退只挡住「主动写开关」这件事，不影响上面的 opt-out 记录。
             if (!GameApi.autobuyersOn()) return
-            // [R117-01-02c P0-4] Reality 后锁定窗口：原版 reset 在 eternities<100 时关掉开关，
-            // 而界面没有开关、玩家无法表达意愿。这里写回 true 并纳入托管，
-            // 使解锁瞬间自动永恒即可工作；userClosed（玩家手动关闭）与总开关关闭仍优先，
-            // 且写入后立即回读校验，不伪造成功。
-            if (inPostRealityLockedWindow()) {
-                val nowLocked = SystemClock.elapsedRealtime()
-                if (nowLocked - lastAttemptAt < RETRY_INTERVAL_MS) return
-                lastAttemptAt = nowLocked
-                GameApi.setAutoEternityActive(true)
-                if (GameApi.autoEternityIsActive() == true) {
-                    adopted = true
-                    if (token.isNotEmpty()) enabledRealities = token
-                    persist()
-                    log("re-enabled after reality reset (locked window, eternities<100) realities=" + token)
-                } else {
-                    log("locked-window re-enable did not stick realities=" + token)
-                }
-                return
-            }
-            if (!GameApi.autoEternityUnlocked()) return
-            if (!adopted) return
+            if (!GameApi.autoEternityUnlocked() && !inPostRealityLockedWindow()) return
             val now = SystemClock.elapsedRealtime()
-            if (now - lastAttemptAt < RETRY_INTERVAL_MS) return
+            if (lastAttemptAt != 0L && now - lastAttemptAt < RETRY_INTERVAL_MS) return
             lastAttemptAt = now
+            if (!GameApi.configureEternityAutobuyerXHighest(10.0)) return
             GameApi.setAutoEternityActive(true)
             if (GameApi.autoEternityIsActive() == true) {
+                adopted = true
                 if (token.isNotEmpty()) enabledRealities = token
                 persist()
-                log("re-enabled after reality reset realities=" + token)
+                lastObservedAutoEternityActive = true
+                log("restored managed auto eternity realities=" + token)
             } else {
                 log("re-enable write did not stick realities=" + token)
             }
@@ -554,13 +494,6 @@ internal object OrekiAutoEternityAdoption {
             return true
         }
         if (!ec4EntryHoldSuppressed) return false
-        if (userClosed) {
-            ec4EntryHoldSuppressed = false
-            if (!persistEc4Hold(false)) {
-                log("ec4-entry-hold clear persist failed after user close")
-            }
-            return true
-        }
         if (!GameApi.autobuyersOn()) return true
         val now = SystemClock.elapsedRealtime()
         if (!shouldAttemptEc4HoldSwitch(lastEc4HoldAttemptAt, now)) return true
