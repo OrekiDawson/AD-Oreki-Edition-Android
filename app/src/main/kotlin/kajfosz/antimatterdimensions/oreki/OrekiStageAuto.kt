@@ -2852,6 +2852,18 @@ object OrekiStageAuto {
             // 每个 EC 切换拉长到约 9 分钟。现实重置同样会清空 Break。
             // 挑战外、不能永恒且原版允许坍缩时提前结算，随后仍走原版 Break 购买。
             val afterReality = (GameApi.compareToDouble(GameApi.realitiesValue(), 0.0) ?: 0) > 0
+            // A Reality reset can leave the managed crunch window active after Break is restored.
+            // Collect a full Eternity's worth of IP as soon as the original reward supports it.
+            if (afterReality && managedConfigTickId > 0L &&
+                managedConfigTickId != lastBreakRecoverySettleTickId && decision.allow &&
+                GameApi.isBroken() && !GameApi.inAnyChallenge() && !GameApi.canEternity() &&
+                (compareBigDoubles(GameApi.gainedInfinityPoints(), GameApi.eternityGoal()) ?: -1) >= 0 &&
+                settleCrunch("reality-recovery-eternity-ip")
+            ) {
+                lastBreakRecoverySettleTickId = managedConfigTickId
+                lastManagedCrunchAtMs = System.currentTimeMillis()
+                return
+            }
             val breakRecoveryNowMs = android.os.SystemClock.elapsedRealtime()
             if (managedConfigTickId > 0L &&
                 managedConfigTickId != lastBreakRecoverySettleTickId &&
