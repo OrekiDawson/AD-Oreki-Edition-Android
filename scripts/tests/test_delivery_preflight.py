@@ -446,18 +446,18 @@ class GdriveUploadRetryTests(unittest.TestCase):
     def test_gdrive_upload_retries_rate_limit_then_succeeds(self):
         error, sleeps, _ = self._publish(failures=1)
         self.assertIsNone(error)
-        self.assertEqual(sleeps, [15])
+        self.assertEqual(sleeps, [2])
 
     def test_gdrive_upload_retries_multiple_rate_limits_then_succeeds(self):
         error, sleeps, _ = self._publish(failures=3)
         self.assertIsNone(error)
-        self.assertEqual(sleeps, [15, 45, 90])
+        self.assertEqual(sleeps, [2, 5, 10])
 
     def test_gdrive_upload_exhausted_raises_external_quota_error(self):
         error, sleeps, _ = self._publish(failures=6)
         self.assertIsNotNone(error)
-        self.assertIn("共享 client_id 配额限制", str(error))
-        self.assertEqual(sleeps, [15, 45, 90, 120, 180])
+        self.assertIn("临时错误重试 6 次后仍失败", str(error))
+        self.assertEqual(sleeps, [2, 5, 10, 20, 30])
 
     def test_non_rate_limit_upload_error_is_not_retried(self):
         calls = []

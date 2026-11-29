@@ -38,6 +38,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -126,23 +127,37 @@ def command_exists(name: str) -> bool:
     return shutil.which(name) is not None
 
 
-def run(cmd: list[str], *, check: bool = False, timeout: int = 3600) -> subprocess.CompletedProcess[str]:
+def run(cmd: list[str], *, check: bool = False, timeout: int = 3600,
+        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    execution_env = env
+    if execution_env is None:
+        execution_env = os.environ.copy()
+        execution_env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"})
+        if cmd and Path(cmd[0]).name in ("ssh", "scp", "sftp", "rsync", "git"):
+            identity_value = setting("SSH_IDENTITY_FILE")
+            identity_file = Path(identity_value).expanduser() if identity_value else None
+            execution_env = noninteractive_ssh_environment(identity_file)
     result = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=timeout)
+                            timeout=timeout, env=execution_env)
     if check and result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(f"命令失败（{result.returncode}）：{' '.join(cmd)}\n{detail}")
     return result
 
-
 RATE_LIMIT_PROBE_BACKOFF_SECONDS = (15, 45, 90, 120, 180)  # 探针：最多 6 次尝试，约 7.5 分钟
-RATE_LIMIT_UPLOAD_BACKOFF_SECONDS = (15, 45, 90, 120, 180)  # 上传：最多 6 次尝试，耗尽即 FAIL
 AUTH_ERROR_MARKERS = ("401", "invalid_grant", "insufficient permissions", "insufficientPermissions",
                       "permission denied", "forbidden", "Unauthorized", "authentication")
-
-
-class RateLimitExhausted(RuntimeError):
-    """有限退避后仍被共享 client_id 限流（外部原因，调用方决定 WARN 或 FAIL）。"""
+CREDENTIAL_EXPIRED_MARKERS = (
+    "token expired", "expired token", "access token expired", "invalid_grant",
+    "token has expired", "expired oauth", "credential expired",
+)
+TRANSIENT_ERROR_MARKERS = (
+    "timeout", "timed out", "temporarily unavailable", "connection reset", "connection refused",
+    "connection aborted", "broken pipe", "network is unreachable", "no such host",
+    "temporary failure", "try again", "rate limit", "rate_limit", "ratelimit",
+    "quota exceeded", "429", "500", "502", "503", "504",
+)
+TRANSIENT_CHANNEL_BACKOFF_SECONDS = (2, 5, 10, 20, 30)
 
 
 def _is_auth_error(exc: BaseException) -> bool:
@@ -160,29 +175,120 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
         "RATE_LIMIT_EXCEEDED", "Quota exceeded", "userRateLimitExceeded", "rateLimitExceeded"))
 
 
-def run_with_rate_limit_retry(action, *, label: str, sleeper=None, backoff=None):
-    """对 gdrive 共享 client_id 的 403 RATE_LIMIT 做有限退避重试（3 次）。
+def redact_sensitive_text(value: object) -> str:
+    """Keep actionable diagnostics while removing credential-shaped values."""
+    text = str(value)
+    replacements = (
+        (r"(?i)(bearer\s+)[^\s,;]+", r"\1[REDACTED]"),
+        (r"(?i)((?:access|refresh|id)_token\s*[=:]\s*['\"]?)[^\s,'\";}]+", r"\1[REDACTED]"),
+        (r"(?i)(authorization\s*[=:]\s*['\"]?)[^\s,'\";}]+", r"\1[REDACTED]"),
+        (r"(?i)(token\s*[=:]\s*['\"]?)[^\s,'\";}]+", r"\1[REDACTED]"),
+        (r"(?i)(password\s*[=:]\s*['\"]?)[^\s,'\";}]+", r"\1[REDACTED]"),
+    )
+    for pattern, replacement in replacements:
+        text = re.sub(pattern, replacement, text)
+    return text[:2000]
 
-    非限流错误立即抛出；限流重试耗尽后抛 RuntimeError，由调用方如实记为外部配额失败。
-    """
+
+def classify_error(exc: BaseException) -> str:
+    """把执行错误归为稳定类别，供状态与 Actions 结果 JSON 使用。"""
+    text = redact_sensitive_text(exc)
+    lowered = text.lower()
+    if any(marker.lower() in lowered for marker in CREDENTIAL_EXPIRED_MARKERS):
+        return "credential-expired"
+    if _is_rate_limit_error(exc):
+        return "rate-limit"
+    if _is_auth_error(exc):
+        return "credential-invalid"
+    if (isinstance(exc, (subprocess.TimeoutExpired, TimeoutError))
+            or any(marker in lowered for marker in TRANSIENT_ERROR_MARKERS)):
+        return "transient"
+    if isinstance(exc, ValueError) or "invalid config" in lowered:
+        return "configuration"
+    if isinstance(exc, (OSError, subprocess.CalledProcessError)):
+        return "environment"
+    return "permanent"
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    return classify_error(exc) in ("rate-limit", "transient")
+
+
+def noninteractive_ssh_environment(identity_file: Path | None = None) -> dict[str, str]:
+    """Return an SSH environment that can never block on a login prompt."""
+    env = os.environ.copy()
+    env.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GCM_INTERACTIVE": "Never",
+        "SSH_ASKPASS_REQUIRE": "never",
+        "SSH_ASKPASS": "/bin/false",
+    })
+    options = (
+        "-o BatchMode=yes -o IdentitiesOnly=yes -o PasswordAuthentication=no "
+        "-o KbdInteractiveAuthentication=no"
+    )
+    if identity_file is not None:
+        identity = identity_file.expanduser().resolve()
+        if not identity.is_file():
+            raise RuntimeError(f"SSH 专用密钥不存在：{identity}")
+        command = f"ssh -i {shlex.quote(str(identity))} {options}"
+    else:
+        command = f"ssh {options}"
+    env["GIT_SSH_COMMAND"] = command
+    env["GIT_SSH_VARIANT"] = "ssh"
+    return env
+
+
+class TransientRetryExhausted(RuntimeError):
+    def __init__(self, label: str, attempts: int, last_error: BaseException):
+        self.last_error = last_error
+        self.attempts = attempts
+        self.error_kind = classify_error(last_error)
+        super().__init__(
+            f"{label}: 临时错误重试 {attempts} 次后仍失败（{self.error_kind}）：{redact_sensitive_text(last_error)}"
+        )
+
+
+def run_with_transient_retry(action, *, label: str, sleeper=None, backoff=None) -> tuple[object, int]:
+    """Retry only classified transient failures; credentials and conflicts fail once."""
     sleep = sleeper or SLEEP
-    delays = backoff if backoff is not None else RATE_LIMIT_PROBE_BACKOFF_SECONDS
+    delays = TRANSIENT_CHANNEL_BACKOFF_SECONDS if backoff is None else tuple(backoff)
     attempts = len(delays) + 1
-    last_error = None
     for attempt in range(1, attempts + 1):
-        if attempt > 1:
-            delay = delays[attempt - 2]
-            say(f"{label}: RATE_LIMIT 退避 {delay}s 后重试（第 {attempt}/{attempts} 次）")
-            sleep(delay)
         try:
-            return action()
-        except (OSError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
-            last_error = exc
-            if not _is_rate_limit_error(exc):
+            return action(), attempt
+        except Exception as exc:
+            kind = classify_error(exc)
+            if not is_transient_error(exc):
+                say(f"{label}: {kind} 立即失败，不重试：{redact_sensitive_text(exc)}")
                 raise
-            say(f"{label}: RATE_LIMIT/配额错误（第 {attempt}/{attempts} 次）：{str(exc)[:200]}")
-    raise RateLimitExhausted(
-        f"{label}: 共享 client_id 配额限制，退避重试 {attempts} 次后仍失败（外部原因）：{last_error}")
+            if attempt == attempts:
+                raise TransientRetryExhausted(label, attempts, exc) from exc
+            delay = delays[attempt - 1]
+            say(f"{label}: {kind} 临时失败，{delay}s 后重试（第 {attempt + 1}/{attempts} 次）")
+            sleep(delay)
+    raise AssertionError("unreachable")
+
+
+def run_with_rate_limit_retry(action, *, label: str, sleeper=None, backoff=None):
+    """Compatibility wrapper for the capped rate-limit write-probe retry."""
+    sleep = sleeper or SLEEP
+    delays = tuple(backoff or RATE_LIMIT_PROBE_BACKOFF_SECONDS)
+
+    def attempt():
+        return action()
+
+    return run_with_transient_retry(
+        attempt, label=label, sleeper=sleep, backoff=delays,
+    )[0]
+
+
+def gh_command(args: list[str], *, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    result = run(["gh", *args], timeout=timeout)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"gh {' '.join(args[:2])} 失败（{result.returncode}）：{detail[-500:]}")
+    return result
 
 
 def github_write_probe(repo: str) -> None:
@@ -362,10 +468,20 @@ def verify_manifest(manifest_path: Path, apk: Path, apk_info: dict[str, object],
             report = json.loads(report_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"verifyRelease 报告不是有效 JSON：{report_path}") from exc
+        if not isinstance(report, dict):
+            raise RuntimeError(f"verifyRelease 报告必须是 JSON 对象：{report_path}")
         if report.get("failed", 0) != 0:
             raise RuntimeError(f"verifyRelease 报告存在失败项：{report.get('failed')}")
         if report.get("sha256") and report.get("sha256") != apk_info["sha256"]:
             raise RuntimeError("verifyRelease 报告对应的 APK SHA-256 与本次交付对象不一致")
+        status = report.get("status")
+        if status is not None and status != "PASS":
+            raise RuntimeError(f"verifyRelease 报告状态不是 PASS：{status}")
+        report_candidate = report.get("candidate_run_id")
+        manifest_candidate = build.get("candidate_run_id")
+        if (report_candidate is not None and manifest_candidate is not None
+                and str(report_candidate) != str(manifest_candidate)):
+            raise RuntimeError("verifyRelease 报告 candidate_run_id 与清单不一致")
     return manifest
 
 
@@ -441,7 +557,62 @@ def archive_only(root: Path, apk: Path, apk_info: dict[str, object],
     return 0 if all(entry["status"] == "PASS" for entry in results) else 2
 
 
-def base_state(version: str, apk_info: dict[str, object], manifest: dict[str, object] | None) -> dict[str, object]:
+def file_sha256_or_none(path: Path | None) -> str | None:
+    return sha256_file(path) if path is not None and path.is_file() else None
+
+
+def resolve_verified_report(manifest_path: Path | None, manifest: dict[str, object] | None,
+                            portable_verify_report: Path | None = None) -> Path | None:
+    """Find the verify report bound to this manifest without trusting arbitrary content."""
+    release = (manifest or {}).get("release") or {}
+    build = (manifest or {}).get("build") or {}
+    declared = release.get("verify_report") or build.get("verify_report") or (manifest or {}).get("verify_report")
+    if declared and manifest_path is not None:
+        candidate = Path(str(declared)).expanduser()
+        if not candidate.is_absolute():
+            candidate = manifest_path.parent / candidate
+        if candidate.is_file():
+            return candidate.resolve()
+    if portable_verify_report is not None and portable_verify_report.is_file():
+        return portable_verify_report.resolve()
+    return None
+
+
+def verified_workflow_identity(manifest_path: Path | None, manifest: dict[str, object] | None, *,
+                               portable_verify_report: Path | None = None,
+                               candidate_run_id: int | None = None,
+                               verification_run_id: int | None = None,
+                               source_sha: str | None = None) -> dict[str, object]:
+    """Build a credential-free identity record for an exact verified APK workflow."""
+    build = (manifest or {}).get("build") or {}
+    release = (manifest or {}).get("release") or {}
+    report_path = resolve_verified_report(manifest_path, manifest, portable_verify_report)
+    report = {}
+    if report_path is not None:
+        try:
+            value = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(value, dict):
+                report = value
+        except (OSError, json.JSONDecodeError):
+            report = {}
+    candidate_id = candidate_run_id
+    if candidate_id is None:
+        candidate_id = build.get("candidate_run_id") or report.get("candidate_run_id")
+    verification_id = verification_run_id
+    if verification_id is None:
+        verification_id = report.get("verification_run_id")
+    resolved_source = source_sha or build.get("source_sha") or release.get("source_sha") or verified_source_commit()
+    return {
+        "candidate_run_id": candidate_id,
+        "verification_run_id": verification_id,
+        "source_sha": resolved_source,
+        "manifest_sha256": file_sha256_or_none(manifest_path),
+        "verify_report_sha256": file_sha256_or_none(report_path),
+    }
+
+
+def base_state(version: str, apk_info: dict[str, object], manifest: dict[str, object] | None,
+               *, verified_workflow: dict[str, object] | None = None) -> dict[str, object]:
     release = (manifest or {}).get("release") or {}
     build = (manifest or {}).get("build") or {}
     return {
@@ -456,7 +627,11 @@ def base_state(version: str, apk_info: dict[str, object], manifest: dict[str, ob
         "source_commit": (build.get("source_commit") or release.get("source_commit")
                           or verified_source_commit()),
         "updated_at": datetime.now(timezone.utc).isoformat(),
-        "channels": {channel: {"status": "not-run"} for channel in CHANNELS},
+        "verified_workflow": verified_workflow or {},
+        "channels": {
+            channel: {"status": "not-run", "apk_sha256": apk_info["sha256"]}
+            for channel in CHANNELS
+        },
     }
 
 
@@ -482,25 +657,85 @@ def validate_prerelease_target(no_promote: bool, github_target: str) -> None:
         )
 
 
-def load_or_create_state(root: Path, version: str, apk_info: dict[str, object], manifest: dict[str, object] | None) -> dict[str, object]:
-    path = root / "release-info.json"
+def state_file_path(root: Path) -> Path:
+    """Actions 可显式指定一个渠道状态文件，否则沿用滚动发布目录。"""
+    return root / "release-info.json"
+
+
+def load_or_create_state(root: Path, version: str, apk_info: dict[str, object],
+                         manifest: dict[str, object] | None,
+                         *, state_path: Path | None = None,
+                         verified_workflow: dict[str, object] | None = None) -> dict[str, object]:
+    path = state_path or state_file_path(root)
     if path.is_file():
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
             if state.get("version") == version and state.get("apk_sha256") == apk_info["sha256"]:
+                if verified_workflow:
+                    state["verified_workflow"] = verified_workflow
                 return state
         except json.JSONDecodeError:
             pass
-    return base_state(version, apk_info, manifest)
+    return base_state(version, apk_info, manifest, verified_workflow=verified_workflow)
 
 
-def save_state(root: Path, state: dict[str, object]) -> None:
+SENSITIVE_STATE_KEYS = {
+    "access_token", "refresh_token", "id_token", "token", "authorization",
+    "password", "client_secret", "secret", "private_key", "ssh_key",
+}
+
+
+def redact_state_value(value: object) -> object:
+    """Recursively redact credential-shaped strings before persistence."""
+    if isinstance(value, str):
+        return redact_sensitive_text(value)
+    if isinstance(value, list):
+        return [redact_state_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): "[REDACTED]"
+            if str(key).lower() in SENSITIVE_STATE_KEYS
+            else redact_state_value(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def save_state(root: Path, state: dict[str, object], *, state_path: Path | None = None) -> None:
     state["updated_at"] = datetime.now(timezone.utc).isoformat()
-    atomic_write(root / "release-info.json", json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+    path = state_path or state_file_path(root)
+    payload = redact_state_value(state)
+    atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
-def set_channel(state: dict[str, object], channel: str, status: str, detail: str) -> None:
-    state.setdefault("channels", {})[channel] = {"status": status, "detail": detail}
+def write_json_result(path: Path, result: dict[str, object]) -> None:
+    """原子写出一份渠道执行结果，供 GitHub Actions 后续 step 读取。"""
+    atomic_write(path, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+
+
+def has_verified_success(state: dict[str, object], channel: str, apk_sha256: str) -> bool:
+    """A success only suppresses execution when it belongs to the exact same APK."""
+    entry = (state.get("channels") or {}).get(channel) or {}
+    return (entry.get("status") == "success"
+            and entry.get("apk_sha256", state.get("apk_sha256")) == apk_sha256)
+
+
+def set_channel(state: dict[str, object], channel: str, status: str, detail: str,
+                *, apk_sha256: str | None = None, attempts: int | None = None,
+                error_kind: str | None = None,
+                verified_workflow: dict[str, object] | None = None) -> None:
+    entry = {
+        "status": status,
+        "detail": detail,
+        "apk_sha256": apk_sha256 or state.get("apk_sha256"),
+    }
+    if attempts is not None:
+        entry["attempts"] = attempts
+    if error_kind is not None:
+        entry["error_kind"] = error_kind
+    if verified_workflow:
+        entry["verified_workflow"] = verified_workflow
+    state.setdefault("channels", {})[channel] = entry
 
 
 def _rclone_remote_types() -> dict[str, str]:
@@ -648,9 +883,9 @@ def preflight_write_channels(channels: list[str] | None = None) -> int:
                             say(f"{label}: verified Graph simple-upload probe")
                         except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as graph_exc:
                             failures.append(f"{label}: graph fallback probe failed: {graph_exc}")
-                    elif channel_name == "gdrive" and isinstance(exc, RateLimitExhausted):
-                        # 瞬时限流：探针已做约 7.5 分钟退避，仍限流时只告警并继续；
-                        # 真正的上传路径还会再重试，失败时由发布 job fail-closed。
+                    elif channel_name == "gdrive" and isinstance(exc, TransientRetryExhausted):
+                        # 瞬时限流：探针已做有限退避，仍限流时只告警并继续；
+                        # 真正的上传路径会独立重试并在耗尽时 fail-closed。
                         say(f"{label}: WARN 外部共享 client_id 瞬时限流，探针跳过，继续后续上传校验"
                             f"（{str(exc)[:200]}）")
                     elif channel_name == "gdrive" and _is_auth_error(exc):
@@ -686,7 +921,8 @@ def preflight_write_channels(channels: list[str] | None = None) -> int:
 
 def local_publish(root: Path, apk: Path, version: str, apk_info: dict[str, object],
                   state: dict[str, object], dry_run: bool,
-                  prerelease_id: str | None = None) -> None:
+                  prerelease_id: str | None = None,
+                  state_path: Path | None = None) -> tuple[str, int]:
     """[R96/R105-04] 本地发布目录只覆盖固定文件名，不做版本归档。
 
     用户 2026-11-09 令：OneDrive / Google Drive / 本地 SSH 三个渠道不创建版本归档文件，
@@ -701,7 +937,7 @@ def local_publish(root: Path, apk: Path, version: str, apk_info: dict[str, objec
         destination = root / "latest" / STABLE_APK_NAME
         say(f"本地：原子覆盖 {destination}（不创建版本归档）")
     if dry_run:
-        return
+        return "dry-run", 1
     destination.parent.mkdir(parents=True, exist_ok=True)
     atomic_copy(apk, destination)
     actual = sha256_file(destination)
@@ -719,8 +955,10 @@ def local_publish(root: Path, apk: Path, version: str, apk_info: dict[str, objec
             # 只在真的有旧包处置结果时写回，避免重复发布把上一次的归档位置清空。
             state["legacy_stable"] = legacy_result
         write_checksums(root)
-    set_channel(state, "local", "success", f"{destination}; sha256={actual}")
-    save_state(destination_root, state)
+    detail = f"{destination}; sha256={actual}"
+    set_channel(state, "local", "success", detail, apk_sha256=actual, attempts=1)
+    save_state(destination_root, state, state_path=state_path)
+    return detail, 1
 
 
 def retire_legacy_stable(root: Path, current_sha: str) -> dict[str, object] | None:
@@ -823,55 +1061,67 @@ def rclone_onedrive_singlepart_supported() -> bool:
     return result.returncode == 0 and "onedrive-upload-cutoff" in result.stdout
 
 
-def rclone_publish(channel: str, remote: str | None, directory: str | None, apk: Path, apk_info: dict[str, object], dry_run: bool, apk_name: str = DEFAULT_APK_NAME) -> None:
-    """[R97] 云盘必须上传本次 **--apk 指向的同一份已验证 APK**。
-
-    旧实现从本地 `latest/反物质维度.apk` 取源：一旦只跑 `--only onedrive` /
-    `--retry-failed` 而本地渠道没先执行，就会把上一版 APK 传上去，
-    同时在 Release 正文里写新版 SHA-256 —— 直接违反「四渠道同一份 APK」。
-    """
+def rclone_publish(channel: str, remote: str | None, directory: str | None, apk: Path,
+                   apk_info: dict[str, object], dry_run: bool,
+                   apk_name: str = DEFAULT_APK_NAME) -> tuple[str, int]:
+    """[R97] 云盘必须上传本次 **--apk 指向的同一份已验证 APK**。"""
     if not remote or not directory:
         raise RuntimeError(f"{channel} 缺少 remote 或固定目录配置")
     source = apk
     if sha256_file(source) != apk_info["sha256"]:
         raise RuntimeError(f"{channel}: 待上传 APK 与已验证摘要不一致，拒绝上传")
     target = remote_spec(remote, directory, apk_name)
-    command = ["rclone", "copyto", str(source), target, "--retries", "3", "--low-level-retries", "10"]
+    command = ["rclone", "copyto", str(source), target, "--retries", "0",
+               "--low-level-retries", "1", "--ask-password=false"]
     if channel == "OneDrive" and rclone_onedrive_singlepart_supported():
-        # Work around the 2026-11-12 OneDrive chunked-upload 401 incident by
-        # uploading in one part (always below the cutoff for this APK).
         command += ["--onedrive-upload-cutoff", "250M"]
-        say("OneDrive: 使用 --onedrive-upload-cutoff 250M 单次上传，绕过故障的分片端点")
-    say(f"{channel}: {' '.join(command)}")
+    say(f"{channel}: 上传已验证 APK 到固定文件")
     if dry_run:
-        return
-    if channel == "Google Drive":
-        try:
-            run_with_rate_limit_retry(lambda: run(command, check=True),
-                                      label="Google Drive 上传",
-                                      backoff=RATE_LIMIT_UPLOAD_BACKOFF_SECONDS)
-        except RateLimitExhausted as exc:
-            raise RuntimeError(f"共享 client_id 配额限制，上传重试耗尽：{exc}") from exc
-    else:
-        run(command, check=True)
-    # 上传后回读远端大小，确认确实落到了固定文件而不是只拿到客户端成功码。
-    stat = run(["rclone", "lsjson", target, "--stat"], check=True)
+        return "dry-run", 1
+    rclone_upload_once = lambda: run(command, check=True)
+    _, attempts = run_with_transient_retry(
+        rclone_upload_once, label=f"{channel} 上传",
+        backoff=TRANSIENT_CHANNEL_BACKOFF_SECONDS,
+    )
+    # Upload 后必读 rclone lsjson; 大小不一致时 channel 失败.
+    rclone_lsjson_stat = run(["rclone", "lsjson", target, "--stat", "--ask-password=false"],
+                             check=True)
     try:
-        remote_size = int(json.loads(stat.stdout).get("Size", -1))
+        remote_size_value = json.loads(rclone_lsjson_stat.stdout).get("Size", -1)
     except (json.JSONDecodeError, TypeError, ValueError):
-        remote_size = -1
-    if remote_size != apk_info["size_bytes"]:
-        raise RuntimeError(f"{channel}: 远端文件大小校验失败（remote={remote_size} local={apk_info['size_bytes']}）")
+        remote_size_value = -1
+    if remote_size_value != apk_info["size_bytes"]:
+        raise RuntimeError(f"{channel}: 远端文件大小校验失败（remote={remote_size_value} local={apk_info['size_bytes']}）")
+    remote_size = int(remote_size_value)
+    return f"uploaded; attempts={attempts}; remote_size={remote_size}", attempts
 
+
+
+def channel_result(*, channel: str, status: str, version: str, apk_sha256: str,
+                   attempts: int, detail: str, error_kind: str | None = None,
+                   verified_workflow: dict[str, object] | None = None) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "channel": channel,
+        "status": status,
+        "version": version,
+        "apk_sha256": apk_sha256,
+        "attempts": attempts,
+        "error_kind": error_kind,
+        "detail": redact_sensitive_text(detail),
+        "verified_workflow": verified_workflow or {},
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def release_title_for(version: str, sha_prefix: str) -> str:
     """GitHub Release 标题：本次更新的概括（不是任务编号）。"""
     return f"Android {version} 更新（{sha_prefix}）"
 
+
 def github_publish(repo: str | None, version: str, apk: Path, apk_info: dict[str, object],
                    dry_run: bool, title: str | None, notes_file: Path | None,
-                   github_target: str = "main") -> str:
+                   github_target: str = "main") -> tuple[str, int]:
     """[R97] 与云盘同理：附件必须来自本次 `--apk`，不能读本地 latest 的旧包。"""
     if not repo:
         raise RuntimeError("无法解析 GitHub owner/repo")
@@ -925,9 +1175,22 @@ def github_publish(repo: str | None, version: str, apk: Path, apk_info: dict[str
         command = ["gh", "release", "create", tag, str(asset_apk), str(asset_sum), "--repo", repo,
                    "--title", release_title, "--notes-file", str(notes_path),
                    "--target", github_target, "--prerelease", "--latest=false"]
-        say(f"github: {' '.join(command)}")
+        say(f"github: 将创建 {tag} 并上传已验证 APK 与 SHA-256 附件")
         if not dry_run:
-            existing = run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"])
+            def fetch_existing_release():
+                viewed = run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"])
+                if viewed.returncode != 0:
+                    detail = (viewed.stderr or viewed.stdout or "").strip()
+                    if any(marker in detail.lower() for marker in (
+                            "not found", "could not find", "http 404", "release not found")):
+                        return viewed
+                    raise RuntimeError(f"github: 查询 Release 失败：{detail[-500:]}")
+                return viewed
+
+            existing, _ = run_with_transient_retry(
+                fetch_existing_release, label="github release lookup",
+                backoff=TRANSIENT_CHANNEL_BACKOFF_SECONDS,
+            )
             if existing.returncode == 0:
                 # [R96 规则更新] 已存在时按**附件里的 SHA-256 校验文件内容**判定：
                 #   相同 → 幂等成功（不重复上传）；不同 → 禁止覆盖，必须用新更新标签。
@@ -952,14 +1215,20 @@ def github_publish(repo: str | None, version: str, apk: Path, apk_info: dict[str
                         shutil.rmtree(remote_tmp, ignore_errors=True)
                 if remote_sha and remote_sha == str(apk_info["sha256"]).lower():
                     say(f"github: {tag} 已存在且附件 SHA-256 与本次一致，按幂等规则视为已完成，不覆盖历史 Release")
-                    return "already-present"
+                    return "already-present", 1
                 if not remote_sha:
                     say(f"github: {tag} 已存在但无法读取远端 SHA-256，按不可覆盖规则停止该渠道")
                     raise RuntimeError(f"GitHub Release {tag} 已存在，无法确认附件 SHA-256；不得覆盖历史 Release")
                 raise RuntimeError(f"GitHub Release {tag} 已存在但附件 SHA-256 不同；必须用新的更新标签（android-update-<版本>-<新APK前8位>）")
-            run(command, check=True)
-            return "created"
-        return "dry-run"
+            _, attempts = run_with_transient_retry(
+                lambda: gh_command(command[1:], timeout=3600),
+                label="github release create",
+                backoff=TRANSIENT_CHANNEL_BACKOFF_SECONDS,
+            )
+            if attempts > 1:
+                say(f"github: Release 创建在 {attempts} 次尝试后成功")
+            return ("created" if attempts == 1 else f"created; attempts={attempts}"), attempts
+        return "dry-run", 1
     finally:
         notes_path.unlink(missing_ok=True)
         shutil.rmtree(staging, ignore_errors=True)
@@ -1069,9 +1338,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--portable-verify-report", help="被验证候选从另一 Runner 下载后的报告本地路径；保持原 manifest 不改写")
     parser.add_argument("--preflight-write", action="store_true", help="短暂真实写入再删除云端探针；不改稳定版/发布状态")
     parser.add_argument("--dry-run", action="store_true", help="展示操作，不写本地、不上传")
-    parser.add_argument("--local-only", action="store_true", help="只更新本地发布目录（开发机侧，不向远端推送）")
+    parser.add_argument("--local-only", action="store_true", help="兼容旧调用：等同于只执行 local 渠道")
     parser.add_argument("--publish", action="store_true", help="显式执行正式渠道交付")
-    parser.add_argument("--retry-failed", action="store_true", help="只重试本地 release-info.json 中失败的渠道")
+    parser.add_argument("--retry-failed", action="store_true", help="兼容旧调用：只重试状态文件中失败的渠道")
+    parser.add_argument("--channel", choices=CHANNELS, help="Actions 单渠道执行入口；每个 step 只执行一个渠道")
+    parser.add_argument("--state-file", help="渠道状态 JSON 路径；Actions 应传入 runner 持久状态文件")
+    parser.add_argument("--result-json", help="原子写出本次渠道执行结果 JSON")
+    parser.add_argument("--candidate-run-id", type=int, help="候选构建 Actions run ID")
+    parser.add_argument("--verification-run-id", type=int, help="独立验证 Actions run ID")
+    parser.add_argument("--source-sha", help="已验证 APK 对应的 40 位源码 Commit")
     parser.add_argument("--archive-only", action="store_true", help="只补发不可变云端归档；绝不修改稳定版 latest")
     parser.add_argument("--no-promote", action="store_true",
                         help="保持 GitHub Release 为 Pre-release，禁止晋升稳定 Latest")
@@ -1180,7 +1455,8 @@ def onedrive_graph_fallback(remote: str, directory: str, apk: Path,
     content host, which may independently return 401.
     """
     drive_id, config_path = onedrive_remote_settings(remote)
-    result = run(["rclone", "lsf", f"{remote}:", "--max-depth", "1"], timeout=180)
+    result = run(["rclone", "lsf", f"{remote}:", "--max-depth", "1",
+                  "--ask-password=false"], timeout=180)
     if result.returncode != 0:
         raise RuntimeError("OneDrive Graph fallback: rclone token refresh failed")
     access = onedrive_access_token(config_path, remote)
@@ -1205,146 +1481,261 @@ def onedrive_graph_fallback(remote: str, directory: str, apk: Path,
     return f"graph-simple-upload {remote}:{remote_path} size={data.get('size')}"
 
 
+def _optional_positive_int(value: str | None) -> int | None:
+    if value is None or value == "":
+        return None
+    if not value.isdigit() or int(value) <= 0:
+        raise RuntimeError(f"工作流 run ID 必须是正整数：{value!r}")
+    return int(value)
+
+
+def execute_channel(channel: str, *, root: Path, apk: Path, version: str,
+                    apk_info: dict[str, object], state: dict[str, object], args: argparse.Namespace,
+                    release_id: str, channel_apk_name: str) -> tuple[str, int]:
+    """Execute exactly one delivery channel and return (credential-free detail, attempts)."""
+    if channel == "local":
+        return local_publish(
+            root, apk, version, apk_info, state, args.dry_run,
+            prerelease_id=release_id if args.no_promote else None,
+            state_path=Path(args.state_file).expanduser().resolve() if args.state_file else None,
+        )
+    if channel == "onedrive":
+        remote, remote_src = resolve_remote("AD_ONEDRIVE_REMOTE", "onedrive")
+        directory = setting("AD_ONEDRIVE_DIR", DEFAULT_ONEDRIVE_DIR)
+        if args.no_promote:
+            directory = prerelease_directory(directory, release_id)
+        if remote_src == "auto":
+            say(f"OneDrive remote 未显式配置，按唯一 onedrive 类型 remote 解析为 {remote}")
+        try:
+            executed = rclone_publish(
+                "OneDrive", remote, directory, apk, apk_info, args.dry_run,
+                apk_name=channel_apk_name,
+            )
+            detail, attempts = (
+                executed if isinstance(executed, tuple) else (executed, 1)
+            )
+            return f"rclone copyto {remote}:{directory}/{channel_apk_name}; {detail}", attempts
+        except RuntimeError as exc:
+            error_kind = classify_error(exc)
+            if args.dry_run or error_kind not in ("credential-expired", "credential-invalid"):
+                raise
+            if error_kind == "credential-invalid" and "401" not in redact_sensitive_text(exc):
+                raise
+            # rclone has already attempted its non-interactive OAuth refresh. One
+            # Graph simple-upload fallback handles the known upload-session 401.
+            say("OneDrive: 凭据刷新后上传会话仍返回 401，改走 Graph simple upload 一次")
+            detail = onedrive_graph_fallback(
+                remote, directory, apk, apk_info, apk_name=channel_apk_name,
+            )
+            return detail, 2
+    if channel == "gdrive":
+        remote, remote_src = resolve_remote("AD_GDRIVE_REMOTE", "drive")
+        directory = setting("AD_GDRIVE_DIR", DEFAULT_GDRIVE_DIR)
+        if args.no_promote:
+            directory = prerelease_directory(directory, release_id)
+        if remote_src == "auto":
+            say(f"Google Drive remote 未显式配置，按唯一 drive 类型 remote 解析为 {remote}")
+        executed = rclone_publish(
+            "Google Drive", remote, directory, apk, apk_info, args.dry_run,
+            apk_name=channel_apk_name,
+        )
+        detail, attempts = (
+            executed if isinstance(executed, tuple) else (executed, 1)
+        )
+        return f"rclone copyto {remote}:{directory}/{channel_apk_name}; {detail}", attempts
+    if channel == "github":
+        notes_file = Path(args.release_notes_file).expanduser().resolve() if args.release_notes_file else None
+        if notes_file and not notes_file.is_file():
+            raise RuntimeError(f"GitHub Release 详细内容文件不存在：{notes_file}")
+        executed = github_publish(
+            github_repo(), version, apk, apk_info, args.dry_run,
+            args.release_title, notes_file, args.github_target,
+        )
+        result, attempts = (
+            executed if isinstance(executed, tuple) else (executed, 1)
+        )
+        return f"android-update-{version}-{str(apk_info['sha256'])[:8]}; {result}", attempts
+    raise RuntimeError(f"未知渠道：{channel}")
+
+
 def main() -> int:
     args = parse_args()
     if args.check:
         return check_environment()
     if args.preflight_write:
         return preflight_write_channels(parse_channels(args.channels))
+    if not args.local_only and not args.dry_run and not args.publish and not args.archive_only:
+        raise RuntimeError("正式云端/GitHub 交付必须显式使用 --publish")
+    # --retry-failed narrows --only to its failed entries and remains supported.
+    action_count = sum(bool(value) for value in (args.only, args.channels, args.channel))
+    if action_count > 1:
+        raise RuntimeError("--only、--channels 与 --channel 不能同时使用")
     if args.dry_run and args.publish:
         raise RuntimeError("--dry-run 与 --publish 不能同时使用")
     if args.archive_only and (args.dry_run or args.publish or args.local_only or args.retry_failed):
         raise RuntimeError("--archive-only 不得与发布、重试、dry-run 或 local-only 混用")
-    if not args.local_only and not args.dry_run and not args.publish and not args.archive_only:
-        raise RuntimeError("正式云端/GitHub 交付必须显式使用 --publish")
     if not args.apk or not args.version:
         raise RuntimeError("需要同时提供 --apk 和 --version")
     if not VERSION_RE.fullmatch(args.version):
         raise RuntimeError("--version 必须是数字版本号，例如 3.21.0；不能使用 R96 任务编号")
+    if args.source_sha and not re.fullmatch(r"[0-9a-f]{40}", args.source_sha):
+        raise RuntimeError("--source-sha 必须是 40 位小写十六进制 Commit")
+    if args.candidate_run_id is not None and args.candidate_run_id <= 0:
+        raise RuntimeError("--candidate-run-id 必须是正整数")
+    if args.verification_run_id is not None and args.verification_run_id <= 0:
+        raise RuntimeError("--verification-run-id 必须是正整数")
 
     apk = Path(args.apk).expanduser().resolve()
     apk_info = inspect_apk(apk)
     validate_prerelease_target(args.no_promote, args.github_target)
+    manifest_path = Path(args.manifest).expanduser().resolve() if args.manifest else None
+    portable_report = Path(args.portable_verify_report).resolve() if args.portable_verify_report else None
     manifest = None
-    if args.manifest:
-        manifest = verify_manifest(Path(args.manifest).expanduser().resolve(), apk, apk_info,
-                                   portable_verify_report=(Path(args.portable_verify_report).resolve()
-                                                           if args.portable_verify_report else None))
+    if manifest_path is not None:
+        manifest = verify_manifest(manifest_path, apk, apk_info,
+                                   portable_verify_report=portable_report)
     elif not args.dry_run:
         raise RuntimeError("正式或本地交付必须提供已验证的 --manifest")
+    if args.candidate_run_id is None:
+        args.candidate_run_id = _optional_positive_int(os.environ.get("OREKI_CANDIDATE_RUN_ID"))
+    if args.verification_run_id is None:
+        args.verification_run_id = _optional_positive_int(os.environ.get("OREKI_VERIFICATION_RUN_ID"))
+    if not args.source_sha:
+        args.source_sha = os.environ.get("OREKI_SOURCE_COMMIT")
+    if args.source_sha and not re.fullmatch(r"[0-9a-f]{40}", args.source_sha):
+        raise RuntimeError("构建工作流 source SHA 必须是 40 位小写十六进制")
+    verified_workflow = verified_workflow_identity(
+        manifest_path, manifest, portable_verify_report=portable_report,
+        candidate_run_id=args.candidate_run_id,
+        verification_run_id=args.verification_run_id,
+        source_sha=args.source_sha,
+    )
 
     root = local_dir()
     if args.archive_only:
         return archive_only(root, apk, apk_info, args.version, args.only or [])
 
     release_id = prerelease_release_id(args.version, str(apk_info["sha256"]))
-    # 交付文件滚动覆盖固定 pre-release/<固定名>，状态必须按候选隔离：
-    # 共用同一 release-info.json 会让新候选覆盖上一候选的失败渠道，--retry-failed 假绿。
     state_root = root / "pre-release" / "state" / release_id if args.no_promote else root
-    state = load_or_create_state(state_root, args.version, apk_info, manifest)
-    if args.retry_failed:
-        selected = [channel for channel in CHANNELS if (state.get("channels", {}).get(channel) or {}).get("status") == "failed"]
-        if not selected:
-            say("没有失败渠道需要重试")
-            return 0
+    state_path = Path(args.state_file).expanduser().resolve() if args.state_file else state_file_path(state_root)
+    if args.retry_failed and not state_path.is_file():
+        raise RuntimeError("--retry-failed 需要可读取的 --state-file")
+    state = load_or_create_state(
+        state_root, args.version, apk_info, manifest,
+        state_path=state_path, verified_workflow=verified_workflow,
+    )
+    if args.channel:
+        selected = [args.channel]
     else:
         selected = args.only or parse_channels(args.channels) or (
             ["local"] if args.local_only else list(CHANNELS))
+        if args.retry_failed:
+            selected = [channel for channel in selected
+                        if (state.get("channels", {}).get(channel) or {}).get("status") == "failed"]
+            if not selected:
+                say("没有失败渠道需要重试")
+                return 0
     if args.local_only:
         selected = ["local"]
-    # Capture the real Latest before an upload can change GitHub metadata.
-    # Save this beside the APK SHA for recovery after a partial channel failure.
+    if len(selected) != 1 and args.channel:
+        raise RuntimeError("--channel 单次只能指定一个渠道")
+
     if not args.dry_run and "github" in selected and not state.get("previous_latest_tag"):
         before = read_published_latest_tag()
         if before and before != f"android-update-{args.version}-{str(apk_info['sha256'])[:8]}":
             state["previous_latest_tag"] = before
-            save_state(state_root, state)
+            save_state(state_root, state, state_path=state_path)
             say(f"github: 记录发布前 Latest={before}")
     say(f"APK={apk} version={args.version} sha256={apk_info['sha256']}")
     say(f"渠道={','.join(selected)} 模式={'dry-run' if args.dry_run else 'publish'}")
-    # 预发布使用固定滚动文件名，与 docs/DELIVERY_RULES.md 的路径一一对应。
     channel_apk_name = PRE_RELEASE_APK_NAME if args.no_promote else STABLE_APK_NAME
 
+    failures: list[str] = []
+    channel_results: list[dict[str, object]] = []
     for channel in selected:
+        if has_verified_success(state, channel, str(apk_info["sha256"])):
+            detail = "同版本、同 APK SHA-256 已成功；跳过重复写入"
+            channel_results.append(channel_result(
+                channel=channel, status="already-success", version=args.version,
+                apk_sha256=str(apk_info["sha256"]), attempts=0, detail=detail,
+                verified_workflow=verified_workflow,
+            ))
+            say(f"{channel}: {detail}")
+            continue
         try:
-            if channel == "local":
-                local_publish(
-                    root, apk, args.version, apk_info, state, args.dry_run,
-                    prerelease_id=release_id if args.no_promote else None,
-                )
-            elif channel == "onedrive":
-                remote, remote_src = resolve_remote("AD_ONEDRIVE_REMOTE", "onedrive")
-                directory = setting("AD_ONEDRIVE_DIR", DEFAULT_ONEDRIVE_DIR)
-                if args.no_promote:
-                    directory = prerelease_directory(directory, release_id)
-                if remote_src == "auto":
-                    say(f"OneDrive remote 未显式配置，按唯一 onedrive 类型 remote 解析为 {remote}")
-                try:
-                    rclone_publish("OneDrive", remote, directory, apk, apk_info, args.dry_run, apk_name=channel_apk_name)
-                    detail = f"rclone copyto {remote}:{directory}/{channel_apk_name}"
-                except RuntimeError as exc:
-                    if args.dry_run or "401" not in str(exc):
-                        raise
-                    say("OneDrive: rclone upload-session 401；改用 Graph simple upload 回退（元数据尺寸校验）")
-                    detail = onedrive_graph_fallback(remote, directory, apk, apk_info, apk_name=channel_apk_name)
-                set_channel(state, channel, "success", detail)
-            elif channel == "gdrive":
-                remote, remote_src = resolve_remote("AD_GDRIVE_REMOTE", "drive")
-                directory = setting("AD_GDRIVE_DIR", DEFAULT_GDRIVE_DIR)
-                if args.no_promote:
-                    directory = prerelease_directory(directory, release_id)
-                if remote_src == "auto":
-                    say(f"Google Drive remote 未显式配置，按唯一 drive 类型 remote 解析为 {remote}")
-                rclone_publish("Google Drive", remote, directory, apk, apk_info, args.dry_run, apk_name=channel_apk_name)
-                set_channel(state, channel, "success", f"rclone copyto {remote}:{directory}/{channel_apk_name}")
-            elif channel == "github":
-                notes_file = Path(args.release_notes_file).expanduser().resolve() if args.release_notes_file else None
-                if notes_file and not notes_file.is_file():
-                    raise RuntimeError(f"GitHub Release 详细内容文件不存在：{notes_file}")
-                github_result = github_publish(
-                    github_repo(), args.version, apk, apk_info, args.dry_run,
-                    args.release_title, notes_file, args.github_target,
-                )
-                set_channel(state, channel, "success", f"android-update-{args.version}-{str(apk_info['sha256'])[:8]}; {github_result}")
-            if not args.dry_run and channel != "local":
-                save_state(state_root, state)
-        except Exception as exc:
-            set_channel(state, channel, "failed", str(exc))
+            executed = execute_channel(
+                channel, root=root, apk=apk, version=args.version,
+                apk_info=apk_info, state=state, args=args,
+                release_id=release_id, channel_apk_name=channel_apk_name,
+            )
+            if isinstance(executed, tuple) and len(executed) == 2:
+                detail, attempts = executed
+            else:
+                # Compatibility for existing callers/mocks that return only a detail.
+                detail, attempts = executed, 1
+            detail = redact_sensitive_text(detail)
+            set_channel(
+                state, channel, "success", detail, apk_sha256=str(apk_info["sha256"]),
+                attempts=attempts, verified_workflow=verified_workflow,
+            )
             if not args.dry_run:
-                state_root.mkdir(parents=True, exist_ok=True)
-                save_state(state_root, state)
-            say(f"{channel} 失败：{exc}")
+                save_state(state_root, state, state_path=state_path)
+            channel_results.append(channel_result(
+                channel=channel, status="success" if not args.dry_run else "dry-run",
+                version=args.version, apk_sha256=str(apk_info["sha256"]),
+                attempts=attempts, detail=detail, verified_workflow=verified_workflow,
+            ))
+        except Exception as exc:
+            error_kind = classify_error(exc)
+            detail = redact_sensitive_text(exc)
+            attempts = getattr(exc, "attempts", 1)
+            set_channel(
+                state, channel, "failed", detail, apk_sha256=str(apk_info["sha256"]),
+                attempts=attempts, error_kind=error_kind,
+                verified_workflow=verified_workflow,
+            )
+            if not args.dry_run:
+                save_state(state_root, state, state_path=state_path)
+            channel_results.append(channel_result(
+                channel=channel, status="failed", version=args.version,
+                apk_sha256=str(apk_info["sha256"]), attempts=attempts, detail=detail,
+                error_kind=error_kind, verified_workflow=verified_workflow,
+            ))
+            failures.append(channel)
+            say(f"{channel} 失败（{error_kind}）：{detail}")
 
+    if args.result_json and channel_results:
+        payload: dict[str, object]
+        if len(channel_results) == 1:
+            payload = channel_results[0]
+        else:
+            payload = {
+                "schema_version": 1,
+                "apk_sha256": str(apk_info["sha256"]),
+                "version": args.version,
+                "results": channel_results,
+            }
+        write_json_result(Path(args.result_json).expanduser().resolve(), payload)
     if args.dry_run:
         say("dry-run 完成：没有写入本地发布目录，也没有调用上传操作")
         return 0
-    # 只按本次选中的渠道判定结果，避免 --only local 因历史旧失败被误报为整体失败。
-    failed = [name for name in selected
-              if (state.get("channels", {}).get(name) or {}).get("status") == "failed"]
-    if failed:
-        # [R104-06] 部分失败时不要把失败发布留在 Latest 上。
+    if failures:
         if (state.get("channels", {}).get("github") or {}).get("status") == "success":
             demote_failed_github_release(
                 args.version, str(apk_info["sha256"]),
-                previous_latest_tag=state.get("previous_latest_tag")
+                previous_latest_tag=state.get("previous_latest_tag"),
             )
-        say(f"部分渠道失败：{','.join(failed)}；已保留成功渠道，不重建 APK")
+        say(f"部分渠道失败：{','.join(failures)}；已保留成功渠道，不重建 APK")
         return 2
-    # A --only/--retry-failed operation does NOT authorize a partial release.
-    # GitHub Latest promotion requires the three remote channels for the SAME
-    # APK SHA to be success. The local fourth channel is an asynchronous
-    # post-condition of full delivery (dev machine pull), not a promotion gate.
     if remote_promotion_allowed(
-        local_only=args.local_only,
-        no_promote=args.no_promote,
-        state=state,
+        local_only=args.local_only, no_promote=args.no_promote, state=state,
     ):
         try:
             promote_verified_github_release(args.version, str(apk_info["sha256"]))
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-            say(f"GitHub 正式晋升失败（仍保持 Pre-release）：{exc}")
+            say(f"GitHub 正式晋升失败（仍保持 Pre-release）：{redact_sensitive_text(exc)}")
             return 2
-    say("所选渠道全部完成；详情已写入本地 release-info.json")
+    say("所选渠道全部完成；详情已写入渠道状态与结果 JSON")
     return 0
 
 
@@ -1352,5 +1743,6 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except RuntimeError as exc:
-        print(f"[四渠道发布] 错误：{exc}", file=sys.stderr)
+        detail = redact_sensitive_text(exc)
+        print(f"[四渠道发布] 错误：{detail}", file=sys.stderr)
         raise SystemExit(1)
