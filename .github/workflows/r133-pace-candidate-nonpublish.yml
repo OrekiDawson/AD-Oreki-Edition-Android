@@ -423,16 +423,17 @@ jobs:
             adb -s "$ANDROID_SERIAL" shell input keyevent KEYCODE_HOME
             sleep 2
             adb -s "$ANDROID_SERIAL" exec-out cat "/data/data/$PACKAGE/files/player.json" > smoke-evidence/short-$sample.json
-            python3 - "$sample" "$elapsed" smoke-evidence/short-$sample.json >> "$samples" <<'PY'
+            mono_ms="$(python3 -c 'import time; print(time.monotonic_ns()/1_000_000)')"
+            python3 - "$sample" "$elapsed" "$mono_ms" smoke-evidence/short-$sample.json >> "$samples" <<'PY'
           import json, math, pathlib, sys
-          sample, elapsed, path = int(sys.argv[1]), int(sys.argv[2]), pathlib.Path(sys.argv[3])
+          sample, elapsed, mono_ms, path = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), pathlib.Path(sys.argv[4])
           d = json.loads(path.read_text(encoding='utf-8-sig'))
           def lg(v):
               if isinstance(v, dict):
                   return math.log10(max(float(v.get('mantissa', 0)), 1e-300)) + float(v.get('exponent', 0))
               try: return math.log10(float(v))
               except Exception: return None
-          print(json.dumps({'sample': sample, 'wall_s': elapsed, 'lastUpdate': d.get('lastUpdate'),
+          print(json.dumps({'sample': sample, 'wall_s': elapsed, 'monotonic_ms': mono_ms, 'lastUpdate': d.get('lastUpdate'),
                             'antimatter_log10': lg(d.get('antimatter')), 'infinities': d.get('infinities'),
                             'bigCrunches': d.get('bigCrunches'), 'eternities': d.get('eternities'),
                             'realities': d.get('realities'), 'tutorialActive': d.get('tutorialActive'),
@@ -443,12 +444,39 @@ jobs:
             for _ in $(seq 1 3); do adb -s "$ANDROID_SERIAL" shell input keyevent 4; sleep 0.5; done
             sleep 5
           done
-          python3 - <<'PY'
-          import json, pathlib
-          rows=[json.loads(x) for x in pathlib.Path('smoke-evidence/short-smoke.jsonl').read_text().splitlines() if x.strip()]
-          if len(rows)<2 or len({x['lastUpdate'] for x in rows})<2:
+          python3 - "$SMOKE_SECONDS" <<'PY'
+          import datetime
+          import json
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          rows = [json.loads(x) for x in pathlib.Path('smoke-evidence/short-smoke.jsonl').read_text().splitlines() if x.strip()]
+          if len(rows) < 2 or len({x['lastUpdate'] for x in rows}) < 2:
               raise SystemExit('FAIL: short smoke did not observe advancing save')
-          print('PASS: short smoke save progression')
+          subprocess.run(['adb', '-s', 'emulator-5554', 'logcat', '-d', '-s', 'OREKI_SCHED'], check=False,
+                         stdout=open('smoke-evidence/scheduler.log', 'w'))
+          observed = {row['sample']: row.get('monotonic_ms') for row in rows}
+          manifest_rows = []
+          for path in sorted(pathlib.Path('smoke-evidence').glob('short-*.json')):
+              match = re.search(r'short-(\d+)\.json$', path.name)
+              if not match:
+                  continue
+              sample = int(match.group(1))
+              manifest_rows.append({
+                  'monotonic_ms': float(observed.get(sample, sample * 1000.0)),
+                  'wall_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                  'player': str(path),
+                  'scheduler_log': 'smoke-evidence/scheduler.log',
+              })
+          manifest = pathlib.Path('smoke-evidence/short-manifest.jsonl')
+          manifest.write_text(''.join(json.dumps(row) + '\n' for row in manifest_rows))
+          subprocess.run([
+              'python3', 'scripts/analyze_early_pacing.py',
+              '--manifest', str(manifest),
+              '--json', 'smoke-evidence/short-analysis.json',
+          ], check=True)
           PY
       - name: Run directed 35-40 minute Break to first Eternity stage
         env:
@@ -467,15 +495,16 @@ jobs:
             adb -s "$ANDROID_SERIAL" shell input keyevent KEYCODE_HOME
             sleep 2
             adb -s "$ANDROID_SERIAL" exec-out cat "/data/data/$PACKAGE/files/player.json" > smoke-evidence/directed-$sample.json
-            python3 - "$sample" "$elapsed" smoke-evidence/directed-$sample.json >> "$samples" <<'PY'
+            mono_ms="$(python3 -c 'import time; print(time.monotonic_ns()/1_000_000)')"
+            python3 - "$sample" "$elapsed" "$mono_ms" smoke-evidence/directed-$sample.json >> "$samples" <<'PY'
           import json, math, pathlib, sys
-          sample, elapsed, path = int(sys.argv[1]), int(sys.argv[2]), pathlib.Path(sys.argv[3])
+          sample, elapsed, mono_ms, path = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), pathlib.Path(sys.argv[4])
           d=json.loads(path.read_text(encoding='utf-8-sig'))
           def lg(v):
               if isinstance(v,dict): return math.log10(max(float(v.get('mantissa',0)),1e-300))+float(v.get('exponent',0))
               try:return math.log10(float(v))
               except Exception:return None
-          print(json.dumps({'sample':sample,'wall_s':elapsed,'lastUpdate':d.get('lastUpdate'),
+          print(json.dumps({'sample':sample,'wall_s':elapsed,'monotonic_ms':mono_ms,'lastUpdate':d.get('lastUpdate'),
               'antimatter_log10':lg(d.get('antimatter')),'infinities':d.get('infinities'),
               'bigCrunches':d.get('bigCrunches'),'eternities':d.get('eternities'),
               'realities':d.get('realities'),'tutorialActive':d.get('tutorialActive'),
@@ -494,19 +523,57 @@ jobs:
             exit 1
           fi
           python3 - "$DIRECTED_SECONDS" <<'PY'
-          import json, pathlib, sys
-          rows=[json.loads(x) for x in pathlib.Path('smoke-evidence/directed.jsonl').read_text().splitlines() if x.strip()]
-          if len(rows)<2 or len({x['lastUpdate'] for x in rows})<2:
+          import datetime
+          import json
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          rows = [json.loads(x) for x in pathlib.Path('smoke-evidence/directed.jsonl').read_text().splitlines() if x.strip()]
+          if len(rows) < 2 or len({x['lastUpdate'] for x in rows}) < 2:
               raise SystemExit('FAIL: directed stage did not observe advancing save')
-          identity=json.loads(pathlib.Path('smoke-evidence/candidate-identity.json').read_text())
-          first_break=next((x['wall_s'] for x in rows if (x.get('bigCrunches') or 0)>0),None)
-          first_eternity=next((x['wall_s'] for x in rows if (x.get('eternities') or 0)>0),None)
-          report={'status':'OBSERVED','source_sha':identity['source_sha'],'apk_sha256':identity['apk_sha256'],
-                  'directed_seconds_requested':int(sys.argv[1]),'samples':len(rows),
-                  'first_break_wall_s':first_break,'first_eternity_wall_s':first_eternity,
-                  'final_sample':rows[-1],'crash_scan':'PASS'}
-          pathlib.Path('smoke-evidence/directed-stage.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
-          print(json.dumps(report,ensure_ascii=False,indent=2))
+          identity = json.loads(pathlib.Path('smoke-evidence/candidate-identity.json').read_text())
+          first_break = next((x for x in rows if (x.get('bigCrunches') or 0) > 0), None)
+          first_eternity = next((x for x in rows if (x.get('eternities') or 0) > 0), None)
+          report = {
+              'status': 'OBSERVED',
+              'source_sha': identity['source_sha'],
+              'apk_sha256': identity['apk_sha256'],
+              'directed_seconds_requested': int(sys.argv[1]),
+              'samples': len(rows),
+              'first_break_monotonic_ms': first_break.get('monotonic_ms') if first_break else None,
+              'first_eternity_monotonic_ms': first_eternity.get('monotonic_ms') if first_eternity else None,
+              'first_break_wall_s': first_break.get('wall_s') if first_break else None,
+              'first_eternity_wall_s': first_eternity.get('wall_s') if first_eternity else None,
+              'final_sample': rows[-1],
+              'crash_scan': 'PASS',
+          }
+          pathlib.Path('smoke-evidence/directed-stage.json').write_text(
+              json.dumps(report, ensure_ascii=False, indent=2) + '\n'
+          )
+          subprocess.run(['adb', '-s', 'emulator-5554', 'logcat', '-d', '-s', 'OREKI_SCHED'], check=False,
+                         stdout=open('smoke-evidence/scheduler.log', 'w'))
+          observed = {row['sample']: row.get('monotonic_ms') for row in rows}
+          manifest_rows = []
+          for path in sorted(pathlib.Path('smoke-evidence').glob('directed-*.json')):
+              match = re.search(r'directed-(\d+)\.json$', path.name)
+              if not match:
+                  continue
+              sample = int(match.group(1))
+              manifest_rows.append({
+                  'monotonic_ms': float(observed.get(sample, sample * 1000.0)),
+                  'wall_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                  'player': str(path),
+                  'scheduler_log': 'smoke-evidence/scheduler.log',
+              })
+          manifest = pathlib.Path('smoke-evidence/directed-manifest.jsonl')
+          manifest.write_text(''.join(json.dumps(row) + '\n' for row in manifest_rows))
+          subprocess.run([
+              'python3', 'scripts/analyze_early_pacing.py',
+              '--manifest', str(manifest),
+              '--json', 'smoke-evidence/directed-analysis.json',
+          ], check=False)
           if first_break is None:
               raise SystemExit('BLOCKED: directed window ended before first Break')
           if first_eternity is None:
