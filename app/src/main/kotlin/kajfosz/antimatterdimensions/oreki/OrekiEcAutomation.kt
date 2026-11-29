@@ -207,13 +207,13 @@ object OrekiEcAutomation {
             note("in-challenge unlocked=" + unlocked)
             return false
         }
-        // [R107-01 EC4-FIX] 当前已解锁关已打满 5 次 → 先走原版 respecTimeStudies：
+        // 当前已解锁关达到本阶段目标 → 先走原版 respecTimeStudies：
         // 它会退研究、清 player.timestudy.studies，并把 challenge.eternity.unlocked 归 0
         // （studies/d.c(Z)V 内部 b.E(false)）。不做这一步，EC4 需要的 123 列前置
         // （143→133→123）会与已买的 121 列互斥：A(123) 的 A() 里 K()=true（requiresST 冲突）
         // 后又要求 V 天神等级 ≥2（J()），bootstrap 期不可能满足 ⇒ A(143) 永远 false。
         // Web 冻结上游同源：oreki-eternity-automation.js:665-687（EC 满级 → respecTimeStudies）。
-        if (respecIfCurrentEcMaxed(unlocked)) return true
+        if (respecIfCurrentEcTargetMet(unlocked)) return true
 
         val target = nextTargetId()
         if (target == 0) {
@@ -290,7 +290,7 @@ object OrekiEcAutomation {
     }
 
     /**
-     * [R107-01 EC4-FIX] 当前已解锁的 EC 已满级时，调用**原版** `studies/d.c(false)V`（respecTimeStudies）：
+     * 当前已解锁的 EC 达到本阶段目标时，调用原版 `studies/d.c(false)V`（respecTimeStudies）：
      *   - 退还全部普通时间研究 TT、清空 player.timestudy.studies；
      *   - 当前 EC 研究 `b.E(false)` → `PlayerEternityChallenges.unlocked = 0`；
      *   - 之后 buyNormalStudies 会按下一关目标列（EC4 → 列 123）重新买 123/133/143，
@@ -301,22 +301,23 @@ object OrekiEcAutomation {
      *
      * @return true = 本拍执行了 respec（调用方应 return true 占一拍）。
      */
-    private fun respecIfCurrentEcMaxed(unlocked: Int): Boolean {
+    private fun respecIfCurrentEcTargetMet(unlocked: Int): Boolean {
         if (unlocked < 1 || unlocked > EC_COUNT) return false
         val challenge = Abi.challenge(unlocked) ?: return false
         val comps = Abi.completions(challenge) ?: return false
         val max = Abi.maxCompletions(challenge) ?: return false
-        if (max <= 0 || comps < max) return false
+        val targetCompletions = ecRequiredCompletions(unlocked, max, afterFirstReality())
+        if (targetCompletions <= 0 || comps < targetCompletions) return false
         val now = android.os.SystemClock.elapsedRealtime()
         val key = unlocked * 100 + comps
         if (lastEcRespecKey == key && now - lastEcRespecAt < 3000L) return false
         lastEcRespecKey = key
         lastEcRespecAt = now
         val ok = Abi.respecTimeStudies()
-        note("RESPEC maxed id=" + unlocked + " comps=" + comps + "/" + max +
+        note("RESPEC target-met id=" + unlocked + " comps=" + comps + "/" + targetCompletions +
             " ret=" + ok + " unlockedAfter=" + Abi.unlocked() +
             " tt=" + Abi.theorem())
-        return true
+        return ok && Abi.unlocked() == 0
     }
 
     /**
@@ -498,7 +499,7 @@ object OrekiEcAutomation {
             return false
         }
         // [R130 EC4-DEADLOCK] Reality 会清空 challenge.eternity.unlocked：目标已推进到 EC4 时
-        // unlocked 仍为 0，[respecIfCurrentEcMaxed] 因「当前关未进入」永不触发，而 EC4 需要的
+        // unlocked 仍为 0，[respecIfCurrentEcTargetMet] 因「当前关未进入」永不触发，而 EC4 需要的
         // 123 列与已买的 121 列互斥（A(143) 在 V<2 时恒 false），[paveTimeStudy] 也补不通
         // ⇒ EC 链在 EC4 永久卡死，与消除 Reality 后死循环的原意相反。
         //
