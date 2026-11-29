@@ -1,0 +1,502 @@
+name: R133 节奏候选云端非发布构建与短测
+
+# 仅用于精确节奏候选的 hosted 非发布验证。该 workflow 不创建 Release、不推送
+# tag、不调用生产发布脚本，也不读取生产签名密钥。APK 仅供隔离 API 37 短测。
+'on':
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact pace-candidate source commit
+        required: true
+        type: string
+      source_ci_run_id:
+        description: Successful Source checks run for that exact commit
+        required: true
+        type: string
+      smoke_seconds:
+        description: Fresh-game observation window in seconds (30-300)
+        required: true
+        default: '90'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r133-pace-candidate-nonpublish
+  cancel-in-progress: false
+
+env:
+  EXPECTED_SOURCE_SHA: 697435f2baaf8dc9507d0e17f6ca8e82e5b206f8
+  PACE_BRANCH: r133/android-pace-candidate
+  PUBLIC_SOURCE: OrekiDawson/AD-Oreki-Edition-Android
+  PACKAGE: net.oreki.antimatterdimensions
+  MAIN_ACTIVITY: kajfosz.antimatterdimensions.MainActivity
+  SYSTEM_IMAGE: system-images;android-37.0;google_apis;x86_64
+  AVD_NAME: r133-pace-api37
+
+jobs:
+  validate:
+    name: 校验精确源码与非发布边界
+    if: github.ref == 'refs/heads/r133/android-pace-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      source_sha: ${{ steps.identity.outputs.source_sha }}
+      source_ci_run_id: ${{ steps.identity.outputs.source_ci_run_id }}
+      smoke_seconds: ${{ steps.identity.outputs.smoke_seconds }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - name: Verify exact source, Source CI receipt and non-publish scope
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_CI_RUN_ID: ${{ inputs.source_ci_run_id }}
+          SMOKE_SECONDS: ${{ inputs.smoke_seconds }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/$PACE_BRANCH" ]]
+          [[ "$SOURCE_SHA" == "$EXPECTED_SOURCE_SHA" ]]
+          [[ "$SOURCE_CI_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$SMOKE_SECONDS" =~ ^[0-9]+$ ]]
+          (( SMOKE_SECONDS >= 30 && SMOKE_SECONDS <= 300 ))
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$PUBLIC_SOURCE/commits/$SOURCE_SHA" --jq .sha)" = "$SOURCE_SHA"
+          run="$(gh api "repos/$PUBLIC_SOURCE/actions/runs/$SOURCE_CI_RUN_ID")"
+          # The source-only Run may be red because the proprietary full-game job is
+          # intentionally NOT RUN. Require the exact Source checks job instead.
+          jq -e --arg sha "$SOURCE_SHA" --arg branch "$PACE_BRANCH" '
+            .path == ".github/workflows/ci.yml" and
+            .event == "workflow_dispatch" and
+            .status == "completed" and
+            .head_sha == $sha and .head_branch == $branch
+          ' <<< "$run" >/dev/null
+          jobs="$(gh api "repos/$PUBLIC_SOURCE/actions/runs/$SOURCE_CI_RUN_ID/jobs?per_page=100")"
+          jq -e --arg sha "$SOURCE_SHA" '
+            any(.jobs[]; .head_sha == $sha and
+              .name == "Source checks (no proprietary APK baseline)" and
+              .status == "completed" and .conclusion == "success")
+          ' <<< "$jobs" >/dev/null
+          {
+            echo "source_sha=$SOURCE_SHA"
+            echo "source_ci_run_id=$SOURCE_CI_RUN_ID"
+            echo "smoke_seconds=$SMOKE_SECONDS"
+          } >> "$GITHUB_OUTPUT"
+          echo "PASS: exact non-publish source and Source CI receipt"
+
+  build:
+    name: 构建未签名节奏实验 APK
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: android-candidate
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    env:
+      OREKI_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/baseline/current
+      OREKI_LEGACY_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/legacy
+      OREKI_RUNNER_ASSETS: ${{ github.workspace }}/.oreki-private/assets
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - name: Prepare hosted Android SDK and Gradle
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install pinned API 37 build tools
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null
+          test -x "$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Check out pinned Web sources
+        uses: actions/checkout@v7
+        with:
+          repository: OrekiDawson/AD-Oreki-Edition-Web
+          ref: ${{ vars.OREKI_WEB_REF }}
+          path: web/AD-Oreki-Edition
+          persist-credentials: false
+      - name: Verify pinned Web checkout
+        env:
+          WEB_REF: ${{ vars.OREKI_WEB_REF }}
+        run: |
+          set -euo pipefail
+          [[ "$WEB_REF" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C web/AD-Oreki-Edition rev-parse HEAD)" = "$WEB_REF"
+      - name: Download pinned private build resources
+        env:
+          BUNDLE_URL: ${{ vars.OREKI_BUILD_BUNDLE_URL }}
+          BUNDLE_SHA: ${{ vars.OREKI_BUILD_BUNDLE_SHA256 }}
+          BUNDLE_TOKEN: ${{ secrets.OREKI_BUILD_BUNDLE_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BUNDLE_URL" =~ ^https:// ]]
+          [[ "$BUNDLE_SHA" =~ ^[0-9a-f]{64}$ ]]
+          test -n "$BUNDLE_TOKEN"
+          archive="$RUNNER_TEMP/oreki-build-inputs.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 1800 \
+            -H "Authorization: Bearer $BUNDLE_TOKEN" \
+            -H "Accept: application/octet-stream" \
+            --output "$archive" "$BUNDLE_URL"
+          printf '%s  %s\n' "$BUNDLE_SHA" "$archive" | sha256sum --check --status
+          python3 - "$archive" "$GITHUB_WORKSPACE/.oreki-private" <<'PY'
+          import pathlib, sys, tarfile
+          archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          root.mkdir(mode=0o700, parents=True, exist_ok=True)
+          with tarfile.open(archive, 'r:gz') as tar:
+              for member in tar:
+                  path = pathlib.PurePosixPath(member.name)
+                  if (path.is_absolute() or '..' in path.parts or not path.parts
+                          or path.parts[0] not in ('assets', 'baseline', 'legacy', 'gamejar')
+                          or not (member.isfile() or member.isdir())):
+                      raise SystemExit('FAIL: unsafe bundle entry')
+              tar.extractall(root, filter='data')
+          required = (
+              'assets/apktool.jar',
+              'assets/work-splits/mdpi_decoded_321/apktool.yml',
+              'baseline/current/apktool.yml',
+              'baseline/current/AndroidManifest.xml',
+              'baseline/current/res/values/public.xml',
+              'legacy/apktool.yml',
+              'gamejar/game-hybrid-sig.jar',
+          )
+          missing = [name for name in required if not (root / name).is_file()]
+          if missing:
+              raise SystemExit('FAIL: missing bundle entries: ' + ', '.join(missing))
+          PY
+          rm -f "$archive"
+      - name: Stage builder inputs and unsigned experiment declaration
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/.oreki-private"
+          mkdir -p tools baseline/tools/target/release work build/inputs build/asm-tools
+          install -m 0644 "$bundle/assets/apktool.jar" tools/apktool.jar
+          cargo build --release --offline --manifest-path baseline/tools/Cargo.toml
+          rsync -a "$bundle/assets/work-splits/" work/
+          ln -sfn "$bundle/baseline/current" build/inputs/base_decoded_321
+          ln -sfn "$GITHUB_WORKSPACE/source/work/mdpi_decoded_321" build/inputs/mdpi_decoded_321
+          rm -rf work/base_decoded
+          ln -sfn "$bundle/legacy" work/base_decoded
+          printf '%s\n' \
+            'oreki.allowUnsignedReleaseExperiment=true' \
+            > local.properties
+          target="$GITHUB_WORKSPACE/../web/AD-Oreki-Edition"
+          mkdir -p "$(dirname "$target")"
+          ln -sfn "$GITHUB_WORKSPACE/web/AD-Oreki-Edition" "$target"
+      - name: Verify input hashes before Gradle
+        working-directory: source
+        env:
+          GAME_JAR_SHA256: ${{ vars.OREKI_GAME_JAR_SHA256 }}
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/.oreki-private"
+          test "$(sha256sum "$bundle/gamejar/game-hybrid-sig.jar" | cut -d' ' -f1)" = "$GAME_JAR_SHA256"
+          test -s build/inputs/base_decoded_321/AndroidManifest.xml
+          test -s work/mdpi_decoded_321/res/values/public.xml
+          test -s work/base_decoded/res/values/public.xml
+          test -s tools/apktool.jar
+          test -s baseline/tools/target/release/baseline
+          python3 scripts/verify_tutorial_zh.py
+      - name: Prepare game jar fixes
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/.oreki-private"
+          gradle_version="$(sed -nE 's@.*gradle-([0-9.]+)-(bin|all)\.zip.*@\1@p' gradle/wrapper/gradle-wrapper.properties)"
+          gradle_lib="$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists" -type d -path "*/gradle-$gradle_version/lib" -print -quit)"
+          test -n "$gradle_lib"
+          asm=( "$gradle_lib"/asm-[0-9]*.jar )
+          test "${#asm[@]}" -eq 1
+          asm_version="${asm[0]##*/asm-}"
+          asm_commons="$gradle_lib/asm-commons-$asm_version"
+          test -f "$asm_commons"
+          javac -cp "${asm[0]}:$asm_commons" -d build/asm-tools scripts/dexfix/r107/java/ShadowCtorFix.java
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          python3 scripts/agp/apply_jar_fixes.py \
+            --in-jar "$bundle/gamejar/game-hybrid-sig.jar" \
+            --out-jar build/inputs/game-final.jar \
+            --classes-dir build/asm-tools \
+            --asm-jar "${asm[0]}" --asm-commons-jar "$asm_commons" \
+            > "$GITHUB_WORKSPACE/evidence/jar-fixes.json"
+      - name: Generate full-game inputs
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bash ./gradlew :app:prepareFullGameInputs :app:verifyFullGameInputs \
+            --no-daemon --console=plain
+      - name: Build explicitly unsigned full-game experiment APK
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test -s build/inputs/game-final.jar
+          bash ./gradlew :app:assembleRelease --no-daemon --console=plain
+          apk="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$apk"
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          cp "$apk" "$GITHUB_WORKSPACE/evidence/r133-pace-candidate-unsigned.apk"
+          test -s build/agp-signing/release-signing-disposition.json
+          jq -e '.status == "unsigned-release-experiment-explicit"' \
+            build/agp-signing/release-signing-disposition.json >/dev/null
+          cp build/agp-signing/release-signing-disposition.json "$GITHUB_WORKSPACE/evidence/"
+      - name: Record exact build identity and artifact hashes
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          SOURCE_CI_RUN_ID: ${{ needs.validate.outputs.source_ci_run_id }}
+          WEB_REF: ${{ vars.OREKI_WEB_REF }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          root = pathlib.Path('evidence')
+          apk = root / 'r133-pace-candidate-unsigned.apk'
+          report = {
+              'schema': 1,
+              'source_sha': os.environ['SOURCE_SHA'],
+              'source_ci_run_id': int(os.environ['SOURCE_CI_RUN_ID']),
+              'web_ref': os.environ['WEB_REF'],
+              'build_run_id': int(os.environ['GITHUB_RUN_ID']),
+              'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
+              'apk_bytes': apk.stat().st_size,
+              'signing': 'unsigned-release-experiment-explicit',
+              'delivery_eligible': False,
+              'release_eligible': False,
+              'purpose': 'hosted non-publish API 37 fresh-game smoke only',
+          }
+          (root / 'candidate-identity.json').write_text(json.dumps(report, indent=2) + '\n')
+          print(json.dumps(report, indent=2))
+          PY
+      - name: Upload unsigned smoke APK and identity
+        uses: actions/upload-artifact@v7
+        with:
+          name: r133-pace-candidate-unsigned
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 3
+
+  smoke:
+    name: API 37 云端真实新档短测
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: r133-pace-candidate-unsigned
+          path: evidence
+      - name: Enable hosted KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Install API 37 SDK and emulator
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
+          export ANDROID_SDK_ROOT="$sdk_root"
+          export ANDROID_HOME="$sdk_root"
+          if [[ -x "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            export PATH="$HOME/android-sdk/cmdline-tools/latest/bin:$HOME/android-sdk/platform-tools:$PATH"
+          else
+            export PATH="$sdk_root/cmdline-tools/latest/bin:$sdk_root/platform-tools:$PATH"
+          fi
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager --install 'platform-tools' 'emulator' 'platforms;android-37.0' "$SYSTEM_IMAGE" >/dev/null
+          {
+            echo "ANDROID_SDK_ROOT=$sdk_root"
+            echo "ANDROID_HOME=$sdk_root"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$(dirname "$(command -v sdkmanager)")"
+            echo "$sdk_root/platform-tools"
+            echo "$sdk_root/emulator"
+          } >> "$GITHUB_PATH"
+      - name: Create isolated fresh API 37 AVD
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force --name "$AVD_NAME" \
+            --package "$SYSTEM_IMAGE" --device pixel_7_pro
+          printf '%s\n' \
+            'hw.cpu.ncore=4' \
+            'hw.ramSize=3072M' \
+            'hw.heapSize=512M' \
+            'hw.keyboard=yes' \
+            >> "$ANDROID_AVD_HOME/$AVD_NAME.avd/config.ini"
+      - name: Install exact APK into pristine app data and run fresh-game short test
+        env:
+          SMOKE_SECONDS: ${{ needs.validate.outputs.smoke_seconds }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          export ANDROID_SERIAL=emulator-5554
+          mkdir -p smoke-evidence
+          nohup "$ANDROID_SDK_ROOT/emulator/emulator" -avd "$AVD_NAME" \
+            -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -accel on \
+            > smoke-evidence/emulator.log 2>&1 &
+          booted=false
+          for _ in $(seq 1 150); do
+            if [[ "$(adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
+              booted=true
+              break
+            fi
+            sleep 2
+          done
+          test "$booted" = true
+          adb -s "$ANDROID_SERIAL" wait-for-device
+          test "$(adb -s "$ANDROID_SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')" = 37
+          test "$(adb -s "$ANDROID_SERIAL" shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          adb -s "$ANDROID_SERIAL" devices -l | tee smoke-evidence/adb-boot.txt
+          apk="evidence/r133-pace-candidate-unsigned.apk"
+          expected="$(jq -er .apk_sha256 evidence/candidate-identity.json)"
+          actual="$(sha256sum "$apk" | cut -d' ' -f1)"
+          test "$actual" = "$expected"
+          cp evidence/candidate-identity.json smoke-evidence/
+          adb -s "$ANDROID_SERIAL" install -r "$apk" | tee smoke-evidence/install.txt
+          adb -s "$ANDROID_SERIAL" shell pm clear "$PACKAGE" | tee smoke-evidence/pm-clear.txt
+          adb -s "$ANDROID_SERIAL" logcat -c
+          start_at="$(date +%s)"
+          adb -s "$ANDROID_SERIAL" shell am start -W -n "$PACKAGE/$MAIN_ACTIVITY" | tee smoke-evidence/launch.txt
+          grep -Eq 'Status: ok|LaunchState: (COLD|WARM|HOT|UNKNOWN)' smoke-evidence/launch.txt
+          pid="$(adb -s "$ANDROID_SERIAL" shell pidof "$PACKAGE" | tr -d '\r')"
+          test -n "$pid"
+          # 第一次真实落盘必须来自 pm clear 后的新档，且教程仍处开局状态。
+          sleep 8
+          adb -s "$ANDROID_SERIAL" shell input keyevent KEYCODE_HOME
+          sleep 3
+          adb -s "$ANDROID_SERIAL" root >/dev/null 2>&1 || true
+          adb -s "$ANDROID_SERIAL" wait-for-device
+          adb -s "$ANDROID_SERIAL" exec-out cat "/data/data/$PACKAGE/files/player.json" > smoke-evidence/player-initial.json
+          python3 - <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path('smoke-evidence/player-initial.json')
+          d = json.loads(p.read_text(encoding='utf-8-sig'))
+          tutorial_active = d.get('tutorialActive')
+          tutorial_state = d.get('tutorialState')
+          realities = d.get('realities')
+          if tutorial_active is not True or tutorial_state != 0:
+              sys.exit(f'FAIL: not a pristine tutorial fresh game: active={tutorial_active!r} state={tutorial_state!r}')
+          if realities not in (None, 0):
+              sys.exit(f'FAIL: fresh game already has realities={realities!r}')
+          print('PASS: pristine fresh game observed')
+          PY
+          adb -s "$ANDROID_SERIAL" shell monkey -p "$PACKAGE" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+          sleep 3
+          for _ in $(seq 1 3); do adb -s "$ANDROID_SERIAL" shell input keyevent 4; sleep 1; done
+          samples=smoke-evidence/samples.jsonl
+          : > "$samples"
+          end_at=$((start_at + SMOKE_SECONDS))
+          sample=0
+          while (( $(date +%s) < end_at )); do
+            sample=$((sample + 1))
+            elapsed=$(( $(date +%s) - start_at ))
+            adb -s "$ANDROID_SERIAL" shell input keyevent KEYCODE_HOME
+            sleep 2
+            adb -s "$ANDROID_SERIAL" exec-out cat "/data/data/$PACKAGE/files/player.json" > smoke-evidence/player-$sample.json
+            python3 - "$sample" "$elapsed" smoke-evidence/player-$sample.json >> "$samples" <<'PY'
+          import json, math, pathlib, sys
+          sample, elapsed, path = int(sys.argv[1]), int(sys.argv[2]), pathlib.Path(sys.argv[3])
+          d = json.loads(path.read_text(encoding='utf-8-sig'))
+          def log10(value):
+              if isinstance(value, dict):
+                  return math.log10(max(float(value.get('mantissa', 0)), 1e-300)) + float(value.get('exponent', 0))
+              try: return math.log10(float(value))
+              except Exception: return None
+          print(json.dumps({
+              'sample': sample,
+              'wall_s': elapsed,
+              'lastUpdate': d.get('lastUpdate'),
+              'antimatter_log10': log10(d.get('antimatter')),
+              'infinities': d.get('infinities'),
+              'bigCrunches': d.get('bigCrunches'),
+              'eternities': d.get('eternities'),
+              'realities': d.get('realities'),
+              'tutorialActive': d.get('tutorialActive'),
+              'tutorialState': d.get('tutorialState'),
+          }, ensure_ascii=False))
+          PY
+            adb -s "$ANDROID_SERIAL" shell monkey -p "$PACKAGE" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+            sleep 3
+            for _ in $(seq 1 3); do adb -s "$ANDROID_SERIAL" shell input keyevent 4; sleep 0.5; done
+            sleep 5
+          done
+          adb -s "$ANDROID_SERIAL" exec-out screencap -p > smoke-evidence/api37-screen.png
+          test "$(stat -c %s smoke-evidence/api37-screen.png)" -gt 20000
+          adb -s "$ANDROID_SERIAL" logcat -d -v threadtime > smoke-evidence/logcat.txt
+          if grep -Eq 'FATAL EXCEPTION|Process: net\.oreki\.antimatterdimensions|VerifyError|ClassNotFoundException' smoke-evidence/logcat.txt; then
+            grep -E -C 4 'FATAL EXCEPTION|Process: net\.oreki\.antimatterdimensions|VerifyError|ClassNotFoundException' smoke-evidence/logcat.txt || true
+            exit 1
+          fi
+          python3 - "$SMOKE_SECONDS" <<'PY'
+          import json, pathlib, sys
+          rows = [json.loads(line) for line in pathlib.Path('smoke-evidence/samples.jsonl').read_text().splitlines() if line.strip()]
+          updates = {row.get('lastUpdate') for row in rows if row.get('lastUpdate') is not None}
+          if len(rows) < 2:
+              raise SystemExit('FAIL: fewer than two fresh-game samples')
+          if len(updates) < 2:
+              raise SystemExit('FAIL: save lastUpdate did not advance during smoke')
+          initial = json.loads(pathlib.Path('smoke-evidence/player-initial.json').read_text(encoding='utf-8-sig'))
+          if initial.get('tutorialActive') is not True or initial.get('tutorialState') != 0:
+              raise SystemExit('FAIL: initial save is not pristine tutorial state')
+          report = {
+              'status': 'PASS',
+              'source_sha': pathlib.Path('smoke-evidence/candidate-identity.json').read_text().split('"source_sha": "', 1)[1].split('"', 1)[0],
+              'apk_sha256': json.loads(pathlib.Path('smoke-evidence/candidate-identity.json').read_text())['apk_sha256'],
+              'smoke_seconds_requested': int(sys.argv[1]),
+              'samples': len(rows),
+              'distinct_lastUpdate': len(updates),
+              'initial_tutorial_active': initial.get('tutorialActive'),
+              'initial_tutorial_state': initial.get('tutorialState'),
+              'initial_realities': initial.get('realities'),
+              'final_sample': rows[-1],
+              'crash_scan': 'PASS',
+              'process_liveness': 'PASS',
+          }
+          pathlib.Path('smoke-evidence/fresh-game-smoke.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+          print(json.dumps(report, ensure_ascii=False, indent=2))
+          PY
+      - name: Upload fresh-game smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: r133-pace-candidate-smoke
+          path: smoke-evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Stop hosted emulator
+        if: always()
+        run: |
+          adb -s emulator-5554 emu kill >/dev/null 2>&1 || true
+          pkill -f 'emulator.*-avd r133-pace-api37' || true
+          true

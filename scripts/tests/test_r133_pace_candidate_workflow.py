@@ -1,0 +1,93 @@
+"""R133 pace candidate hosted non-publish workflow contract."""
+from pathlib import Path
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/r133-pace-candidate-nonpublish.yml"
+SOURCE = "697435f2baaf8dc9507d0e17f6ca8e82e5b206f8"
+
+
+class PaceCandidateWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = WORKFLOW.read_text(encoding="utf-8")
+        cls.workflow = yaml.safe_load(cls.text)
+
+    def test_trigger_is_manual_and_branch_scoped(self):
+        triggers = self.workflow.get(True, self.workflow.get("on", {}))
+        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertIn("refs/heads/r133/android-pace-candidate", self.text)
+        self.assertIn(SOURCE, self.text)
+        self.assertIn('github.ref == \'refs/heads/r133/android-pace-candidate\'', self.text)
+
+    def test_requires_exact_source_ci_receipt(self):
+        self.assertIn("source_ci_run_id", self.workflow["on"]["workflow_dispatch"]["inputs"])
+        self.assertIn('.path == ".github/workflows/ci.yml"', self.text)
+        self.assertIn('.event == "workflow_dispatch"', self.text)
+        self.assertIn('.name == "Source checks (no proprietary APK baseline)"', self.text)
+        self.assertIn('.conclusion == "success"', self.text)
+        self.assertNotIn('.conclusion == "success" and', self.text)
+        self.assertIn('.head_sha == $sha', self.text)
+        self.assertIn('.head_branch == $branch', self.text)
+        self.assertIn('[[ "$SOURCE_SHA" == "$EXPECTED_SOURCE_SHA" ]]', self.text)
+
+    def test_build_is_explicitly_unsigned_and_not_delivery_eligible(self):
+        self.assertIn("environment: android-candidate", self.text)
+        self.assertNotIn("environment: android-signing", self.text)
+        self.assertNotIn("OREKI_KEYSTORE_B64", self.text)
+        self.assertNotIn("OREKI_KS_PASS", self.text)
+        self.assertIn("oreki.allowUnsignedReleaseExperiment=true", self.text)
+        self.assertIn('"unsigned-release-experiment-explicit"', self.text)
+        self.assertIn("'delivery_eligible': False", self.text)
+        self.assertIn("'release_eligible': False", self.text)
+
+    def test_private_inputs_are_pinned_and_extracted_safely(self):
+        for value in (
+            "OREKI_BUILD_BUNDLE_URL",
+            "OREKI_BUILD_BUNDLE_SHA256",
+            "secrets.OREKI_BUILD_BUNDLE_TOKEN",
+            "sha256sum --check --status",
+            "tar.extractall(root, filter='data')",
+            "unsafe bundle entry",
+            "gamejar/game-hybrid-sig.jar",
+        ):
+            with self.subTest(value=value):
+                self.assertIn(value, self.text)
+        self.assertNotIn("GITHUB_TOKEN cannot", self.text)
+
+    def test_workflow_contains_no_release_or_publish_action(self):
+        forbidden = (
+            "gh release create",
+            "gh release upload",
+            "gh release edit",
+            "--publish",
+            "publish_four_channels.py --publish",
+            "pull_stable_release.py",
+        )
+        for value in forbidden:
+            with self.subTest(value=value):
+                self.assertNotIn(value, self.text)
+
+    def test_fresh_smoke_clears_only_hosted_app_data_and_checks_real_events(self):
+        for value in (
+            "system-images;android-37.0;google_apis;x86_64",
+            "adb -s \"$ANDROID_SERIAL\" shell pm clear \"$PACKAGE\"",
+            "/data/data/$PACKAGE/files/player.json",
+            "tutorialActive",
+            "tutorialState",
+            "samples.jsonl",
+            "distinct_lastUpdate",
+            "FATAL EXCEPTION",
+            "fresh-game-smoke.json",
+        ):
+            with self.subTest(value=value):
+                self.assertIn(value, self.text)
+        self.assertNotIn("run-as", self.text)
+        self.assertNotIn("savestates/", self.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
