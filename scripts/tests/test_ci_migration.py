@@ -9,11 +9,15 @@ class UnifiedMigrationTests(unittest.TestCase):
     def test_hosted_candidate_cannot_run_on_public_pull_request(self):
         text = (ROOT / ".github/workflows/candidate-unified.yml").read_text()
         self.assertIn("  workflow_dispatch:", text)
+        self.assertIn("  workflow_run:", text)
         self.assertNotIn("  pull_request:", text)
         self.assertNotIn("  repository_dispatch:", text)
         # Only main and the migration branch may dispatch a signed build.
         self.assertIn("refs/heads/ci/r105-public-build-migration", text)
-        self.assertIn('[[ "$GITHUB_REF" == "refs/heads/main" ]]', text)
+        self.assertIn('github.event.workflow_run.conclusion == \'success\'', text)
+        self.assertIn('github.event.workflow_run.event == \'push\'', text)
+        self.assertIn('github.event.workflow_run.head_branch == \'main\'', text)
+        self.assertIn('[[ "$EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/main" ]]', text)
         self.assertIn('[[ "$sha" == "$GITHUB_SHA" ]]', text)
         self.assertIn("runs-on: ubuntu-latest", text)
         self.assertNotIn("self-hosted", text)
@@ -60,7 +64,8 @@ class UnifiedMigrationTests(unittest.TestCase):
 
     def test_release_workflow_is_three_remote_plus_local_pull(self):
         text = (ROOT / ".github/workflows/release-unified.yml").read_text()
-        self.assertIn("--channels github,onedrive,gdrive", text)
+        self.assertIn("channels=(github onedrive gdrive)", text)
+        self.assertIn('--channels "$channel"', text)
         self.assertNotIn("AD_LOCAL_SFTP_REMOTE", text)
         self.assertNotIn("AD_LOCAL_SFTP_DIR", text)
         self.assertNotIn("local_sftp_publish", text)

@@ -1,46 +1,65 @@
 name: Android 稳定版正式发布（统一托管四渠道）
 
-# Fail closed: a stable publication needs every one of the following, verified by content:
-#   * the exact successful public Android candidate run,
-#   * its independent verification run and its receipt,
-#   * a reviewed acceptance.json read from a PINNED public commit (never from mutable main),
-#   * the candidate artifact's own release-manifest.json produced by installToRelease.
-# No unrelated successful run can authorize another candidate.
+# 唯一 Stable 生产入口。常规发布由受保护 main 的成功 Source CI 完成后自动触发，
+# 且该精确 commit 必须只新增/修改一个 acceptance.json。从该固定验收提交解析
+# candidate/verify Run、源码 SHA、APK/idsig 三元身份。workflow_dispatch 只保留
+# 兼容恢复与单渠道重试；stable-release Environment 审批仍是唯一人工门。
 'on':
+  workflow_run:
+    workflows: ["Android 源码持续集成"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       candidate_run_id:
-        description: Exact successful Android candidate run ID
-        required: true
+        description: 可选，固定候选 Run；留空从 acceptance_commit_sha 解析
+        required: false
+        default: ''
         type: string
       verification_run_id:
-        description: Successful independent verification run of that exact candidate
-        required: true
+        description: 可选，固定验签 Run；留空从 acceptance_commit_sha 解析
+        required: false
+        default: ''
         type: string
       expected_sha256:
-        description: Expected 64-character APK SHA-256 accepted by the AVD report
-        required: true
+        description: 可选，固定 APK SHA-256；留空从 acceptance_commit_sha 解析
+        required: false
+        default: ''
         type: string
       acceptance_commit_sha:
-        description: Exact public Android commit that contains the reviewed AVD acceptance.json
-        required: true
+        description: 可选，固定验收 commit；留空选择 main 最近一次 acceptance.json
+        required: false
+        default: ''
         type: string
       acceptance_path:
-        description: Exact acceptance.json path inside that pinned public commit
-        required: true
+        description: 可选，固定 acceptance.json 路径；留空从该提交唯一解析
+        required: false
+        default: ''
         type: string
       delivery_tool_sha:
-        description: Exact Android main commit for separately audited delivery tool (does not change APK)
-        required: true
+        description: 可选，固定交付工具 commit；留空使用本次受保护 workflow commit
+        required: false
+        default: ''
         type: string
       extra_required_checks:
         description: Optional comma-separated extra required acceptance check IDs for this round
         required: false
         default: ''
         type: string
-      confirm:
-        description: Type PUBLISH-STABLE to publish this exact accepted APK
-        required: true
+      retry_channel:
+        description: Optional single hosted channel to retry; normal releases keep none
+        required: false
+        default: none
+        type: choice
+        options:
+          - none
+          - github
+          - onedrive
+          - gdrive
+      retry_from_run_id:
+        description: Optional failed release run ID that pins the same acceptance
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -53,45 +72,426 @@ concurrency:
 
 env:
   PUBLIC_SOURCE: OrekiDawson/AD-Oreki-Edition-Android
-  ACCEPTANCE_PATH: ${{ inputs.acceptance_path }}
   GATE_POLICY: scripts/release-gate-policy.json
 
 jobs:
+  resolve:
+    name: 从受保护验收事件解析精确 Stable 发布对象
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      eligible: ${{ steps.resolve.outputs.eligible }}
+      candidate_run_id: ${{ steps.resolve.outputs.candidate_run_id }}
+      verification_run_id: ${{ steps.resolve.outputs.verification_run_id }}
+      expected_sha256: ${{ steps.resolve.outputs.expected_sha256 }}
+      acceptance_commit_sha: ${{ steps.resolve.outputs.acceptance_commit_sha }}
+      acceptance_path: ${{ steps.resolve.outputs.acceptance_path }}
+      acceptance_blob_sha: ${{ steps.resolve.outputs.acceptance_blob_sha }}
+      delivery_tool_sha: ${{ steps.resolve.outputs.delivery_tool_sha }}
+      retry_channel: ${{ steps.resolve.outputs.retry_channel }}
+      retry_from_run_id: ${{ steps.resolve.outputs.retry_from_run_id }}
+      previous_artifact: ${{ steps.resolve.outputs.previous_artifact }}
+    steps:
+      - name: Checkout trusted main with acceptance history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve exact trusted event
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT_AFTER: ${{ github.event.workflow_run.head_sha || github.sha }}
+          INPUT_CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
+          INPUT_VERIFICATION_RUN: ${{ inputs.verification_run_id }}
+          INPUT_EXPECTED_SHA: ${{ inputs.expected_sha256 }}
+          INPUT_ACCEPTANCE_COMMIT: ${{ inputs.acceptance_commit_sha }}
+          INPUT_ACCEPTANCE_PATH: ${{ inputs.acceptance_path }}
+          INPUT_DELIVERY_SHA: ${{ inputs.delivery_tool_sha }}
+          INPUT_RETRY_CHANNEL: ${{ inputs.retry_channel }}
+          INPUT_RETRY_FROM_RUN: ${{ inputs.retry_from_run_id }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_REPOSITORY: OrekiDawson/AD-Oreki-Edition-Android
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          output = pathlib.Path(os.environ['GITHUB_OUTPUT'])
+          status_path = pathlib.Path('.release-resolution/status.json')
+          status_path.parent.mkdir(parents=True, exist_ok=True)
+
+          def run(*args):
+              return subprocess.run(args, check=False, capture_output=True, text=True)
+
+          def emit(values):
+              with output.open('a', encoding='utf-8') as stream:
+                  for key, value in values.items():
+                      stream.write(f'{key}={value}\n')
+
+          def blocked(reason):
+              report = {
+                  'schema': 1,
+                  'status': 'BLOCKED',
+                  'reason': reason,
+                  'channels': {
+                      'github': {'status': 'BLOCKED', 'detail': reason},
+                      'onedrive': {'status': 'BLOCKED', 'detail': reason},
+                      'gdrive': {'status': 'BLOCKED', 'detail': reason},
+                      'local': {
+                          'status': 'BLOCKED',
+                          'detail': '未配置经认证的可信本地 runner；未创建 runner、密钥或传输通道',
+                      },
+                  },
+              }
+              status_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+              emit({
+                  'eligible': 'false',
+                  'candidate_run_id': '',
+                  'verification_run_id': '',
+                  'expected_sha256': '',
+                  'acceptance_commit_sha': '',
+                  'acceptance_path': '',
+                  'acceptance_blob_sha': '',
+                  'delivery_tool_sha': '',
+                  'retry_channel': 'none',
+                  'retry_from_run_id': '',
+                  'previous_artifact': '{}',
+              })
+              print(f'BLOCKED: {reason}')
+              sys.exit(0)
+
+          retry_channel = (os.environ.get('INPUT_RETRY_CHANNEL') or 'none').strip()
+          retry_run = (os.environ.get('INPUT_RETRY_FROM_RUN') or '').strip()
+          if retry_channel not in ('none', 'github', 'onedrive', 'gdrive'):
+              blocked('retry_channel 非法')
+          if retry_channel == 'none' and retry_run:
+              blocked('retry_from_run_id 必须与一个 retry_channel 一起使用')
+          if retry_channel != 'none' and retry_run and not re.fullmatch(r'[0-9]+', retry_run):
+              blocked('retry_from_run_id 必须是数字 Run ID')
+
+          previous = None
+          acceptance_commit = ''
+          acceptance_path = ''
+          if retry_run:
+              scratch = pathlib.Path('.retry-context')
+              downloaded = run(
+                  'gh', 'run', 'download', retry_run, '--repo', os.environ['REPOSITORY'],
+                  '--name', 'ad-oreki-unified-release-status', '--dir', str(scratch),
+              )
+              if downloaded.returncode != 0:
+                  blocked(f'无法读取失败 Run {retry_run} 的统一状态')
+              candidates = list(scratch.rglob('*.json'))
+              if len(candidates) != 1:
+                  blocked('失败 Run 的统一状态 JSON 不唯一')
+              try:
+                  previous = json.loads(candidates[0].read_text(encoding='utf-8'))
+              except json.JSONDecodeError:
+                  blocked('失败 Run 的统一状态不是有效 JSON')
+              acceptance_commit = str((previous.get('acceptance') or {}).get('commit') or '')
+              acceptance_path = str((previous.get('acceptance') or {}).get('path') or '')
+          elif os.environ['EVENT_NAME'] == 'workflow_run':
+              if (os.environ.get('WORKFLOW_RUN_CONCLUSION') != 'success' or
+                      os.environ.get('WORKFLOW_RUN_EVENT') != 'push' or
+                      os.environ.get('WORKFLOW_RUN_BRANCH') != 'main'):
+                  blocked('Source CI workflow_run 不是受保护 main 的成功 push')
+              after = os.environ['EVENT_AFTER']
+              if not re.fullmatch(r'[0-9a-f]{40}', after or ''):
+                  blocked('Source CI workflow_run 的 HEAD SHA 非法')
+              changed = run('git', 'diff-tree', '--root', '--no-commit-id', '-m', '--name-only',
+                            '-r', '--diff-filter=AM', after, '--', 'docs/avd-acceptance')
+              if changed.returncode != 0:
+                  blocked('无法读取 Source CI commit 的验收变更')
+              files = sorted({
+                  line for line in changed.stdout.splitlines()
+                  if re.fullmatch(r'docs/avd-acceptance/[^/]+/acceptance\.json', line)
+              })
+              if len(files) != 1:
+                  blocked(f'可信验收事件必须精确产生一个 acceptance.json，实际 {len(files)} 个')
+              acceptance_commit = after
+              acceptance_path = files[0]
+          else:
+              acceptance_commit = (os.environ.get('INPUT_ACCEPTANCE_COMMIT') or '').strip()
+              acceptance_path = (os.environ.get('INPUT_ACCEPTANCE_PATH') or '').strip()
+              if not acceptance_commit:
+                  latest = run('git', 'log', '-1', '--format=%H', '--', 'docs/avd-acceptance')
+                  acceptance_commit = latest.stdout.strip()
+                  if latest.returncode != 0 or not acceptance_commit:
+                      blocked('main 尚无 acceptance.json 提交')
+              if not re.fullmatch(r'[0-9a-f]{40}', acceptance_commit):
+                  blocked('验收 commit 必须是 40 位小写 SHA')
+              reachable = run(
+                  'gh', 'api', f"repos/{os.environ['SOURCE_REPOSITORY']}/compare/main...{acceptance_commit}",
+              )
+              try:
+                  relation = json.loads(reachable.stdout).get('status') if reachable.returncode == 0 else None
+              except json.JSONDecodeError:
+                  relation = None
+              if relation not in ('identical', 'behind'):
+                  blocked('验收 commit 不可从受保护 main 到达，拒绝 fork-only 或可变证据')
+              if not acceptance_path:
+                  changed = run('git', 'diff-tree', '--no-commit-id', '--name-only', '-r',
+                                '--diff-filter=AM', acceptance_commit, '--', 'docs/avd-acceptance')
+                  files = [line for line in changed.stdout.splitlines()
+                           if re.fullmatch(r'docs/avd-acceptance/[^/]+/acceptance\.json', line)]
+                  if len(files) != 1:
+                      blocked(f'固定验收提交必须精确包含一个 acceptance.json，实际 {len(files)} 个')
+                  acceptance_path = files[0]
+
+          if not re.fullmatch(r'docs/avd-acceptance/[A-Za-z0-9._-]+/acceptance\.json', acceptance_path):
+              blocked(f'验收路径非法：{acceptance_path}')
+          shown = run('git', 'show', f'{acceptance_commit}:{acceptance_path}')
+          if shown.returncode != 0:
+              blocked('固定验收提交中不存在 acceptance.json')
+          content = shown.stdout.encode('utf-8')
+          try:
+              report = json.loads(content)
+          except json.JSONDecodeError:
+              blocked('acceptance.json 不是有效 JSON')
+          if report.get('schema') != 1 or report.get('verdict') != 'PASS':
+              blocked('acceptance.json 不是 schema=1 / verdict=PASS')
+          if report.get('source_repository') != os.environ['SOURCE_REPOSITORY']:
+              blocked('验收来源仓库不是受保护 Android 仓')
+          try:
+              candidate_run = int(report.get('candidate_run_id'))
+              verification_run = int(report.get('verification_run_id'))
+          except (TypeError, ValueError):
+              blocked('acceptance.json 的候选/验签 Run ID 非法')
+          expected_sha = str(report.get('apk_sha256') or '').lower()
+          source_sha = str(report.get('source_sha') or '').lower()
+          if candidate_run <= 0 or verification_run <= 0 or candidate_run == verification_run:
+              blocked('候选构建与独立验签必须是不同正整数 Run')
+          if not re.fullmatch(r'[0-9a-f]{64}', expected_sha):
+              blocked('acceptance.json 缺少合法 apk_sha256')
+          if not re.fullmatch(r'[0-9a-f]{40}', source_sha):
+              blocked('acceptance.json 缺少合法 source_sha')
+          if os.environ['EVENT_NAME'] == 'workflow_run':
+              ci_run_id = os.environ.get('CI_RUN_ID', '')
+              if not re.fullmatch(r'[0-9]+', ci_run_id):
+                  blocked('Source CI workflow_run ID 非法')
+              ci_run = run('gh', 'api', f"repos/{os.environ['SOURCE_REPOSITORY']}/actions/runs/{ci_run_id}")
+              try:
+                  ci_data = json.loads(ci_run.stdout) if ci_run.returncode == 0 else {}
+              except json.JSONDecodeError:
+                  ci_data = {}
+              if (ci_data.get('event') != 'push' or ci_data.get('head_branch') != 'main' or
+                      ci_data.get('head_sha') != source_sha or ci_data.get('conclusion') != 'success'):
+                  blocked('Source CI 成功事件未绑定验收源码 SHA')
+
+          previous_channels = {}
+          previous_candidate_sha = None
+          previous_idsig_sha = None
+          previous_provenance_sha = None
+          if previous is not None:
+              previous_acceptance = previous.get('acceptance') or {}
+              previous_artifact = previous.get('artifact') or {}
+              identity = {
+                  'acceptance_commit': acceptance_commit,
+                  'acceptance_path': acceptance_path,
+                  'candidate_run_id': candidate_run,
+                  'verification_run_id': verification_run,
+                  'apk_sha256': expected_sha,
+                  'source_sha': source_sha,
+              }
+              carried = {
+                  'acceptance_commit': previous_acceptance.get('commit'),
+                  'acceptance_path': previous_acceptance.get('path'),
+                  'candidate_run_id': previous_artifact.get('candidate_run_id'),
+                  'verification_run_id': previous_artifact.get('verification_run_id'),
+                  'apk_sha256': previous_artifact.get('apk_sha256'),
+                  'source_sha': previous_artifact.get('source_sha'),
+              }
+              if carried != identity:
+                  blocked('重试 Run 未绑定同一验收提交及 APK/源码身份')
+              previous_candidate_sha = previous_artifact.get('apk_sha256')
+              previous_idsig_sha = previous_artifact.get('idsig_sha256')
+              previous_provenance_sha = previous_artifact.get('signing_provenance_sha256')
+              previous_channels = previous.get('channels') or {}
+              for channel in ('github', 'onedrive', 'gdrive'):
+                  if (previous_channels.get(channel) or {}).get('status') not in ('PASS', 'FAILED', 'BLOCKED'):
+                      blocked(f'重试 Run 缺少合法 {channel} 状态')
+
+          for label, run_id, workflow_name in (
+              ('candidate', candidate_run, 'Android candidate build'),
+              ('verification', verification_run, 'Android candidate verification'),
+          ):
+              response = run('gh', 'api',
+                             f"repos/{os.environ['REPOSITORY']}/actions/runs/{run_id}")
+              if response.returncode != 0:
+                  blocked(f'{label} Run {run_id} 不存在或不可读取')
+              try:
+                  run_data = json.loads(response.stdout)
+              except json.JSONDecodeError:
+                  blocked(f'{label} Run {run_id} API 返回非法 JSON')
+              if run_data.get('conclusion') != 'success' or run_data.get('name') != workflow_name:
+                  blocked(f'{label} Run {run_id} 不是成功的 {workflow_name}')
+              if run_data.get('name') == 'Android candidate build':
+                  if run_data.get('head_sha') != source_sha or run_data.get('head_branch') != 'main':
+                      blocked(f'{label} Run {run_id} 未绑定验收源码 {source_sha}')
+              else:
+                  if run_data.get('head_sha') != source_sha or run_data.get('head_branch') != 'main':
+                      blocked(f'{label} Run {run_id} 未绑定验收源码 {source_sha}')
+                  triggered = run_data.get('workflow_run') or {}
+                  if triggered.get('id') != candidate_run:
+                      blocked(f'{label} Run {run_id} 不是候选 Run {candidate_run} 的独立验签')
+          for field, supplied in (
+              ('candidate_run_id', os.environ.get('INPUT_CANDIDATE_RUN', '').strip()),
+              ('verification_run_id', os.environ.get('INPUT_VERIFICATION_RUN', '').strip()),
+              ('expected_sha256', os.environ.get('INPUT_EXPECTED_SHA', '').strip().lower()),
+          ):
+              expected = {
+                  'candidate_run_id': str(candidate_run),
+                  'verification_run_id': str(verification_run),
+                  'expected_sha256': expected_sha,
+              }[field]
+              if supplied and supplied != expected:
+                  blocked(f'手工输入 {field} 与固定验收提交不一致')
+          if os.environ['EVENT_NAME'] != 'workflow_dispatch' and any((
+              os.environ.get('INPUT_CANDIDATE_RUN'),
+              os.environ.get('INPUT_VERIFICATION_RUN'),
+              os.environ.get('INPUT_EXPECTED_SHA'),
+              os.environ.get('INPUT_ACCEPTANCE_COMMIT'),
+              os.environ.get('INPUT_ACCEPTANCE_PATH'),
+          )):
+              blocked('自动触发不接受表单覆盖验收对象')
+
+          delivery_sha = (os.environ.get('INPUT_DELIVERY_SHA') or '').strip() or acceptance_commit
+          if not re.fullmatch(r'[0-9a-f]{40}', delivery_sha):
+              blocked('delivery_tool_sha 非法')
+          ci_runs = run(
+              'gh', 'api',
+              f"repos/{os.environ['SOURCE_REPOSITORY']}/actions/workflows/ci.yml/runs"
+              f"?event=push&branch=main&head_sha={delivery_sha}&per_page=30",
+          )
+          try:
+              ci_data = json.loads(ci_runs.stdout) if ci_runs.returncode == 0 else {}
+          except json.JSONDecodeError:
+              ci_data = {}
+          ci_sources = [
+              item for item in (ci_data.get('workflow_runs') or [])
+              if item.get('event') == 'push' and item.get('head_branch') == 'main'
+              and item.get('head_sha') == delivery_sha and item.get('conclusion') == 'success'
+          ]
+          if not ci_sources:
+              blocked(f'交付工具 commit {delivery_sha} 没有成功的 Source CI push Run')
+          emit({
+              'eligible': 'true',
+              'candidate_run_id': str(candidate_run),
+              'verification_run_id': str(verification_run),
+              'expected_sha256': expected_sha,
+              'acceptance_commit_sha': acceptance_commit,
+              'acceptance_path': acceptance_path,
+              'acceptance_blob_sha': hashlib.sha1(b'blob %d\0' % len(content) + content).hexdigest(),
+              'delivery_tool_sha': delivery_sha,
+              'retry_channel': retry_channel,
+              'retry_from_run_id': retry_run,
+              'previous_artifact': json.dumps({
+                  'apk_sha256': previous_candidate_sha,
+                  'idsig_sha256': previous_idsig_sha,
+                  'signing_provenance_sha256': previous_provenance_sha,
+              }, ensure_ascii=False, separators=(',', ':')),
+          })
+          print(f'PASS: acceptance={acceptance_commit}:{acceptance_path}')
+          PY
+      - name: Ensure BLOCKED resolution artifact exists
+        if: steps.resolve.outputs.eligible != 'true'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          path = pathlib.Path('.release-resolution/status.json')
+          if path.is_file():
+              raise SystemExit(0)
+          path.parent.mkdir(parents=True, exist_ok=True)
+          reason = 'Trusted acceptance resolution stopped before classification'
+          report = {
+              'schema': 1,
+              'status': 'BLOCKED',
+              'reason': reason,
+              'channels': {
+                  'github': {'status': 'BLOCKED', 'detail': reason},
+                  'onedrive': {'status': 'BLOCKED', 'detail': reason},
+                  'gdrive': {'status': 'BLOCKED', 'detail': reason},
+                  'local': {'status': 'BLOCKED', 'detail': 'No trusted local runner configured'},
+              },
+          }
+          path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          PY
+      - name: Upload BLOCKED resolution
+        if: steps.resolve.outputs.eligible != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ad-oreki-unified-release-status
+          path: .release-resolution/status.json
+          if-no-files-found: error
+          retention-days: 30
+
   gate:
     name: 匹配锁定的验收、候选 Artifact 与验签回执
-    if: github.ref == 'refs/heads/main'
+    needs: resolve
+    if: needs.resolve.outputs.eligible == 'true'
     runs-on: ubuntu-latest
     environment: stable-release
     timeout-minutes: 20
     outputs:
       source_sha: ${{ steps.gate.outputs.source_sha }}
+      web_ref: ${{ steps.gate.outputs.web_ref }}
       delivery_sha: ${{ steps.delivery_tool.outputs.sha }}
       acceptance_commit: ${{ steps.fetch_acceptance.outputs.acceptance_commit }}
       acceptance_blob_sha: ${{ steps.fetch_acceptance.outputs.acceptance_blob_sha }}
+      retry_channel: ${{ needs.resolve.outputs.retry_channel }}
+      retry_from_run_id: ${{ needs.resolve.outputs.retry_from_run_id }}
+      signing_provenance_sha256: ${{ steps.signing_provenance.outputs.sha256 }}
+      idsig_name: ${{ steps.signing_provenance.outputs.idsig_name }}
+      idsig_sha256: ${{ steps.signing_provenance.outputs.idsig_sha256 }}
+      version_name: ${{ steps.gate.outputs.version_name }}
     steps:
       - name: Check out the public gate policy and verifier
         uses: actions/checkout@v7
+      - name: Mint optional short-lived cross-repository App token
+        id: cross-repo-token
+        if: vars.OREKI_CD_APP_ID != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OREKI_CD_APP_ID }}
+          private-key: ${{ secrets.OREKI_CD_APP_PRIVATE_KEY }}
+          owner: OrekiDawson
+          repositories: AD-Oreki-Edition-Android,AD-Oreki-Edition-Web
+
       - name: Validate explicit release intent
         env:
-          CONFIRM: ${{ inputs.confirm }}
-          CANDIDATE_ID: ${{ inputs.candidate_run_id }}
-          VERIFICATION_ID: ${{ inputs.verification_run_id }}
-          EXPECTED_SHA: ${{ inputs.expected_sha256 }}
-          ACCEPTANCE_COMMIT: ${{ inputs.acceptance_commit_sha }}
-          DELIVERY_SHA: ${{ inputs.delivery_tool_sha }}
+          CANDIDATE_ID: ${{ needs.resolve.outputs.candidate_run_id }}
+          VERIFICATION_ID: ${{ needs.resolve.outputs.verification_run_id }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+          ACCEPTANCE_COMMIT: ${{ needs.resolve.outputs.acceptance_commit_sha }}
+          ACCEPTANCE_PATH: ${{ needs.resolve.outputs.acceptance_path }}
+          DELIVERY_SHA: ${{ needs.resolve.outputs.delivery_tool_sha }}
         run: |
           set -euo pipefail
-          [[ "$CONFIRM" == PUBLISH-STABLE ]] || { echo "::error::Explicit publish confirmation missing"; exit 1; }
           [[ "$CANDIDATE_ID" =~ ^[0-9]+$ && "$VERIFICATION_ID" =~ ^[0-9]+$ ]] || { echo "::error::Invalid run IDs"; exit 1; }
           [[ "$CANDIDATE_ID" != "$VERIFICATION_ID" ]] || { echo "::error::Candidate and verification run must be different runs"; exit 1; }
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Expected APK SHA-256 is invalid"; exit 1; }
           [[ "$ACCEPTANCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::acceptance_commit_sha must be a 40-character commit SHA"; exit 1; }
           [[ "$DELIVERY_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::delivery_tool_sha must be a pinned 40-character commit SHA"; exit 1; }
+          [[ "$ACCEPTANCE_PATH" =~ ^docs/avd-acceptance/[A-Za-z0-9._-]+/acceptance\.json$ ]] || { echo "::error::Invalid acceptance path"; exit 1; }
       - name: Verify the two private workflow runs are successful
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_ID: ${{ inputs.candidate_run_id }}
-          VERIFICATION_ID: ${{ inputs.verification_run_id }}
+          CANDIDATE_ID: ${{ needs.resolve.outputs.candidate_run_id }}
+          VERIFICATION_ID: ${{ needs.resolve.outputs.verification_run_id }}
         run: |
           set -euo pipefail
           for spec in "$CANDIDATE_ID:Android candidate build" "$VERIFICATION_ID:Android candidate verification"; do
@@ -110,7 +510,9 @@ jobs:
         id: fetch_acceptance
         env:
           GH_TOKEN: ${{ github.token }}
-          ACCEPTANCE_COMMIT: ${{ inputs.acceptance_commit_sha }}
+          ACCEPTANCE_COMMIT: ${{ needs.resolve.outputs.acceptance_commit_sha }}
+          ACCEPTANCE_PATH: ${{ needs.resolve.outputs.acceptance_path }}
+          ACCEPTANCE_BLOB_SHA: ${{ needs.resolve.outputs.acceptance_blob_sha }}
         run: |
           set -euo pipefail
           actual="$(gh api "repos/$PUBLIC_SOURCE/commits/$ACCEPTANCE_COMMIT" --jq '.sha')"
@@ -126,6 +528,8 @@ jobs:
           path = os.environ["ACCEPTANCE_PATH"]
           commit = os.environ["ACCEPTANCE_COMMIT"]
           payload = json.loads(pathlib.Path("acceptance-response.json").read_text())
+          if payload.get("sha") != os.environ["ACCEPTANCE_BLOB_SHA"]:
+              sys.exit("FAIL: acceptance blob differs from the resolved trusted event")
           if payload.get("type") != "file":
               sys.exit("FAIL: acceptance path is not a file in the pinned commit")
           if payload.get("path") != path:
@@ -150,14 +554,14 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: ad-oreki-candidate
-          run-id: ${{ inputs.candidate_run_id }}
+          run-id: ${{ needs.resolve.outputs.candidate_run_id }}
           github-token: ${{ github.token }}
           path: candidate
       - name: Download the exact verification receipt
         uses: actions/download-artifact@v8
         with:
           name: ad-oreki-verification
-          run-id: ${{ inputs.verification_run_id }}
+          run-id: ${{ needs.resolve.outputs.verification_run_id }}
           github-token: ${{ github.token }}
           path: verification
       - name: Refuse legacy or unproven APK before any release authorization
@@ -179,14 +583,92 @@ jobs:
               sys.exit("FAIL: Candidate version differs from reviewed release identity")
           print("PASS: Strict versionCode increment and approved MOD version identity")
           PY
+      - name: Require formal signing provenance before release authorization
+        id: signing_provenance
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ACCEPTANCE_COMMIT: ${{ needs.resolve.outputs.acceptance_commit_sha }}
+          ACCEPTANCE_PATH: ${{ needs.resolve.outputs.acceptance_path }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+          CANDIDATE_ID: ${{ needs.resolve.outputs.candidate_run_id }}
+          VERIFICATION_ID: ${{ needs.resolve.outputs.verification_run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          candidate = pathlib.Path('candidate')
+          path = candidate / 'signing-provenance.json'
+          if not path.is_file():
+              probe_path = candidate / 'signature.txt'
+              probe = probe_path.read_text(encoding='utf-8') if probe_path.is_file() else ''
+              if re.search(r'^Verified using v3 scheme \(APK Signature Scheme v3\): true$', probe, re.MULTILINE):
+                  sys.exit('BLOCKED: formal V3.0 + V3.2 mixed signature and detached V4 idsig are unavailable for this old candidate')
+              sys.exit('BLOCKED: candidate has no signing-provenance.json and no V3 verification evidence')
+          digest = hashlib.sha256(path.read_bytes()).hexdigest()
+          provenance = json.loads(path.read_text(encoding='utf-8'))
+          metadata = json.loads((candidate / 'candidate-metadata.json').read_text(encoding='utf-8'))
+          schemes = provenance.get('schemes') or {}
+          idsig = provenance.get('idsig') or {}
+          apk = candidate / 'antimatter-dimensions.apk'
+          ready = (
+              provenance.get('delivery_eligible') is True and
+              provenance.get('delivery_status') == 'PASS' and
+              schemes.get('v3') is True and
+              schemes.get('v32') is True and
+              schemes.get('v4') is True and
+              idsig.get('paired_v4_verified') is True and
+              idsig.get('name') == apk.name + '.idsig' and
+              re.fullmatch(r'[0-9a-f]{64}', str(idsig.get('sha256') or '')) is not None and
+              provenance.get('apk_sha256') == hashlib.sha256(apk.read_bytes()).hexdigest() and
+              (metadata.get('signing') or {}).get('provenance_sha256') == digest and
+              (metadata.get('signing') or {}).get('delivery_eligible') is True
+          )
+          if not ready:
+              blocked = {
+                  'schema': 1,
+                  'status': 'BLOCKED',
+                  'hosted_status': 'BLOCKED',
+                  'release_status': 'BLOCKED',
+                  'reason': provenance.get('blocked_reason') or 'formal signing provenance is incomplete',
+                  'acceptance': {
+                      'commit': os.environ['ACCEPTANCE_COMMIT'],
+                      'path': os.environ['ACCEPTANCE_PATH'],
+                  },
+                  'artifact': {
+                      'apk_sha256': os.environ['EXPECTED_SHA'],
+                      'candidate_run_id': int(os.environ['CANDIDATE_ID']),
+                      'verification_run_id': int(os.environ['VERIFICATION_ID']),
+                  },
+                  'channels': {
+                      'github': {'status': 'BLOCKED', 'detail': 'formal signing pair unavailable'},
+                      'onedrive': {'status': 'BLOCKED', 'detail': 'formal signing pair unavailable'},
+                      'gdrive': {'status': 'BLOCKED', 'detail': 'formal signing pair unavailable'},
+                      'local': {'status': 'BLOCKED', 'detail': 'local (dev pull): no authenticated trusted runner configured'},
+                  },
+              }
+              out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'unified-release-status.json'
+              out.write_text(json.dumps(blocked, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+              sys.exit(f"BLOCKED: {blocked['reason']}")
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
+              stream.write(f"sha256={digest}\n")
+              stream.write(f"idsig_name={idsig['name']}\n")
+              stream.write(f"idsig_sha256={idsig['sha256']}\n")
+          print(f"PASS: formal signing provenance {digest}")
+          PY
       - name: Enforce the fail-closed release gate
         id: gate
         env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_SHA: ${{ inputs.expected_sha256 }}
-          CANDIDATE_ID: ${{ inputs.candidate_run_id }}
-          VERIFICATION_ID: ${{ inputs.verification_run_id }}
-          ACCEPTANCE_COMMIT: ${{ inputs.acceptance_commit_sha }}
+          GH_TOKEN: ${{ steps.cross-repo-token.outputs.token || github.token }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+          CANDIDATE_ID: ${{ needs.resolve.outputs.candidate_run_id }}
+          VERIFICATION_ID: ${{ needs.resolve.outputs.verification_run_id }}
+          ACCEPTANCE_COMMIT: ${{ needs.resolve.outputs.acceptance_commit_sha }}
           EXTRA_CHECKS: ${{ inputs.extra_required_checks }}
         run: |
           set -euo pipefail
@@ -224,7 +706,10 @@ jobs:
             --acceptance acceptance.json \
             --android-commit "$ACCEPTANCE_COMMIT" \
             --web-ref "$web_ref"
+          version_name="$(python3 -c 'import json;print(json.load(open("scripts/release-gate-policy.json"))["versionName"])')"
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "web_ref=$web_ref" >> "$GITHUB_OUTPUT"
+          echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
           {
             echo "### Fail-closed release gate: PASS"
             echo ""
@@ -235,8 +720,8 @@ jobs:
       - name: Verify separately approved delivery tool commit and successful public Source CI
         id: delivery_tool
         env:
-          GH_TOKEN: ${{ github.token }}
-          TOOL_SHA: ${{ inputs.delivery_tool_sha }}
+          GH_TOKEN: ${{ steps.cross-repo-token.outputs.token || github.token }}
+          TOOL_SHA: ${{ needs.resolve.outputs.delivery_tool_sha }}
         run: |
           set -euo pipefail
           actual="$(gh api "repos/$PUBLIC_SOURCE/commits/$TOOL_SHA" --jq '.sha')"
@@ -255,9 +740,9 @@ jobs:
 
       - name: Bind the pinned acceptance commit to the candidate source history
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.cross-repo-token.outputs.token || github.token }}
           SOURCE_SHA: ${{ steps.gate.outputs.source_sha }}
-          ACCEPTANCE_COMMIT: ${{ inputs.acceptance_commit_sha }}
+          ACCEPTANCE_COMMIT: ${{ needs.resolve.outputs.acceptance_commit_sha }}
         run: |
           set -euo pipefail
           # The reviewed acceptance must have been committed at or after the candidate
@@ -270,9 +755,55 @@ jobs:
           echo "::notice::pinned acceptance commit includes candidate source $SOURCE_SHA"
 
 
+      - name: Ensure gate failure is explicit BLOCKED
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          if os.environ.get('GITHUB_JOB') != 'gate':
+              raise SystemExit(0)
+          path = pathlib.Path('.release-resolution/status.json')
+          if path.is_file():
+              raise SystemExit(0)
+          runner_status = pathlib.Path(os.environ.get('RUNNER_TEMP', '')) / 'unified-release-status.json'
+          if runner_status.is_file():
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_bytes(runner_status.read_bytes())
+              raise SystemExit(0)
+          reason = 'Stable gate stopped before publication eligibility was proven'
+          report = {
+              'schema': 1,
+              'status': 'BLOCKED',
+              'hosted_status': 'BLOCKED',
+              'release_status': 'BLOCKED',
+              'reason': reason,
+              'channels': {
+                  'github': {'status': 'BLOCKED', 'detail': reason},
+                  'onedrive': {'status': 'BLOCKED', 'detail': reason},
+                  'gdrive': {'status': 'BLOCKED', 'detail': reason},
+                  'local': {'status': 'BLOCKED', 'detail': 'local (dev pull): no authenticated trusted runner configured'},
+              },
+          }
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          PY
+      - name: Upload gate BLOCKED status
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ad-oreki-unified-release-status
+          path: .release-resolution/status.json
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
     name: 将精确 APK 发布到 GitHub Releases、OneDrive 和 Google Drive
-    needs: gate
+    needs: [resolve, gate]
+    if: needs.resolve.outputs.eligible == 'true'
     runs-on: ubuntu-latest
     environment: stable-release
     permissions:
@@ -287,11 +818,17 @@ jobs:
       AD_ONEDRIVE_DIR: ${{ vars.AD_ONEDRIVE_DIR }}
       AD_GDRIVE_REMOTE: ${{ vars.AD_GDRIVE_REMOTE }}
       AD_GDRIVE_DIR: ${{ vars.AD_GDRIVE_DIR }}
+      EXPECTED_APK_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+      EXPECTED_IDSIG_SHA: ${{ needs.gate.outputs.idsig_sha256 }}
+      ACCEPTED_IDSIG_NAME: ${{ needs.gate.outputs.idsig_name }}
+      SIGNING_PROVENANCE_SHA256: ${{ needs.gate.outputs.signing_provenance_sha256 }}
+      RETRY_CHANNEL: ${{ needs.resolve.outputs.retry_channel }}
+      RETRY_FROM_RUN_ID: ${{ needs.resolve.outputs.retry_from_run_id }}
     steps:
       - name: Checkout exactly the audited uploader commit
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.delivery_tool_sha }}
+          ref: ${{ needs.resolve.outputs.delivery_tool_sha }}
           persist-credentials: false
       - name: Checkout mandatory AGP policy from this release workflow commit
         uses: actions/checkout@v7
@@ -299,54 +836,121 @@ jobs:
           ref: ${{ github.sha }}
           path: agp-policy
           persist-credentials: false
-      - name: Set up rclone (pinned 1.76.0 with single-part OneDrive upload)
-        run: |
-          set -euo pipefail
-          version="1.76.0"
-          expected="b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7"
-          url="https://downloads.rclone.org/v${version}/rclone-v${version}-linux-amd64.zip"
-          curl --fail --silent --show-error --location --retry 2 --max-time 300 -o /tmp/rclone.zip "$url"
-          printf '%s  %s\n' "$expected" /tmp/rclone.zip | sha256sum --check --status || {
-            echo "::error::rclone download checksum mismatch"; exit 1;
-          }
-          python3 - <<'PY'
-          import zipfile
-          zipfile.ZipFile('/tmp/rclone.zip').extractall('/tmp/rclone-extract')
-          PY
-          sudo install -m 0755 "/tmp/rclone-extract/rclone-v${version}-linux-amd64/rclone" /usr/local/bin/rclone
-          rclone version
-          # set -o pipefail 下 rclone | grep -q 会因 grep 提前退出触发 SIGPIPE(141)，误报缺 flag。改为先捕获再匹配。
-          rclone_help="$(rclone help backend onedrive 2>&1 || true)"
-          if ! grep -q 'onedrive-upload-cutoff' <<<"$rclone_help"; then
-            echo "::error::rclone lacks --onedrive-upload-cutoff"; exit 1
-          fi
-          command -v gh
-      - name: Stage restricted cloud credentials
-        env:
-          RCLONE_CONFIG_B64: ${{ secrets.OREKI_RCLONE_CONFIG_B64 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          test -n "$RCLONE_CONFIG_B64" || {
-            echo "::error::Missing protected OREKI_RCLONE_CONFIG_B64"; exit 1;
-          }
-          conf="$RUNNER_TEMP/oreki-rclone.conf"
-          printf '%s' "$RCLONE_CONFIG_B64" | base64 -d > "$conf"
-          test -s "$conf" && chmod 600 "$conf"
-          echo "RCLONE_CONFIG=$conf" >> "$GITHUB_ENV"
       - name: Download approved candidate artifact
         uses: actions/download-artifact@v8
         with:
           name: ad-oreki-candidate
-          run-id: ${{ inputs.candidate_run_id }}
+          run-id: ${{ needs.resolve.outputs.candidate_run_id }}
           github-token: ${{ github.token }}
           path: candidate
+      - name: Download exact independent verification receipt
+        uses: actions/download-artifact@v8
+        with:
+          name: ad-oreki-verification
+          run-id: ${{ needs.resolve.outputs.verification_run_id }}
+          github-token: ${{ github.token }}
+          path: verification
+      - name: Require exact accepted APK and detached V4 idsig in publish job
+        run: |
+          set -euo pipefail
+          apk=candidate/antimatter-dimensions.apk
+          idsig="candidate/$ACCEPTED_IDSIG_NAME"
+          test -s "$apk" && test -s "$idsig"
+          [[ "$(sha256sum "$apk" | awk '{print $1}')" == "$EXPECTED_APK_SHA" ]]
+          [[ "$(sha256sum "$idsig" | awk '{print $1}')" == "$EXPECTED_IDSIG_SHA" ]]
+          echo "ACCEPTED_IDSIG_PATH=$idsig" >> "$GITHUB_ENV"
+          echo "ACCEPTED_APK_BYTES=$(stat -c %s "$apk")" >> "$GITHUB_ENV"
+          echo "ACCEPTED_IDSIG_BYTES=$(stat -c %s "$idsig")" >> "$GITHUB_ENV"
+      - name: Require exact independent verification artifact before publish
+        env:
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+          CANDIDATE_RUN_ID: ${{ needs.resolve.outputs.candidate_run_id }}
+          VERIFICATION_RUN_ID: ${{ needs.resolve.outputs.verification_run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+          receipt = pathlib.Path('verification/verification-record.json')
+          if not receipt.is_file():
+              sys.exit('BLOCKED: ad-oreki-verification artifact is missing')
+          data = json.loads(receipt.read_text(encoding='utf-8'))
+          if data.get('status') != 'PASS':
+              sys.exit('BLOCKED: independent verification receipt is not PASS')
+          if str(data.get('verification_run_id')) != os.environ['VERIFICATION_RUN_ID']:
+              sys.exit('BLOCKED: verification receipt Run ID differs')
+          if str(data.get('candidate_run_id')) != os.environ['CANDIDATE_RUN_ID']:
+              sys.exit('BLOCKED: verification receipt candidate Run differs')
+          if data.get('sha256') != os.environ['EXPECTED_SHA']:
+              sys.exit('BLOCKED: verification receipt APK SHA differs')
+          PY
+      - name: Require candidate, independent verification and exact idsig agreement
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, sys
+          candidate = pathlib.Path('candidate')
+          verification = pathlib.Path('verification')
+          signing_path = candidate / 'signing-provenance.json'
+          receipt_path = verification / 'verification-record.json'
+          if not signing_path.is_file() or not receipt_path.is_file():
+              sys.exit('BLOCKED: candidate signing provenance or verification receipt missing')
+          signing_bytes = signing_path.read_bytes()
+          signing_digest = hashlib.sha256(signing_bytes).hexdigest()
+          signing = json.loads(signing_bytes)
+          receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+          if receipt.get('signing') != signing:
+              sys.exit('BLOCKED: independent verification receipt does not carry exact candidate signing provenance')
+          if receipt.get('delivery_eligible') is not True or receipt.get('delivery_status') != 'PASS':
+              sys.exit('BLOCKED: independent verification did not approve formal signing eligibility')
+          idsig = signing.get('idsig') or {}
+          idsig_path = candidate / str(idsig.get('name') or '')
+          if not idsig_path.is_file():
+              sys.exit('BLOCKED: exact accepted idsig is missing from candidate artifact')
+          if hashlib.sha256(idsig_path.read_bytes()).hexdigest() != idsig.get('sha256'):
+              sys.exit('BLOCKED: idsig bytes changed after signing provenance')
+          if idsig.get('paired_v4_verified') is not True:
+              sys.exit('BLOCKED: idsig has no verified paired V4 signature')
+          if idsig.get('name') != os.environ['ACCEPTED_IDSIG_NAME']:
+              sys.exit('BLOCKED: idsig name differs from signing provenance gate')
+          if signing_digest != os.environ['SIGNING_PROVENANCE_SHA256']:
+              sys.exit('BLOCKED: signing provenance changed after gate approval')
+          PY
+      - name: Set up pinned rclone and environment-scoped cloud credentials
+        if: needs.resolve.outputs.retry_channel != 'github'
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.OREKI_RCLONE_CONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          version="1.76.0"
+          expected="b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7"
+          curl --fail --silent --show-error --location --retry 2 --max-time 300             -o /tmp/rclone.zip "https://downloads.rclone.org/v${version}/rclone-v${version}-linux-amd64.zip"
+          printf '%s  %s\n' "$expected" /tmp/rclone.zip | sha256sum --check --status
+          python3 -c "import zipfile;zipfile.ZipFile('/tmp/rclone.zip').extractall('/tmp/rclone-extract')"
+          sudo install -m 0755 "/tmp/rclone-extract/rclone-v${version}-linux-amd64/rclone" /usr/local/bin/rclone
+          rclone version
+          rclone_help="$(rclone help backend onedrive 2>&1 || true)"
+          grep -q 'onedrive-upload-cutoff' <<<"$rclone_help" || {
+            echo '::error::rclone lacks --onedrive-upload-cutoff'
+            exit 1
+          }
+          test -n "$RCLONE_CONFIG_B64" || {
+            echo '::error::Missing stable-release Environment secret OREKI_RCLONE_CONFIG_B64'
+            exit 1
+          }
+          umask 077
+          conf="$RUNNER_TEMP/oreki-rclone.conf"
+          printf '%s' "$RCLONE_CONFIG_B64" | base64 -d > "$conf"
+          test -s "$conf" && chmod 600 "$conf"
+          echo "RCLONE_CONFIG=$conf" >> "$GITHUB_ENV"
       - name: Recheck AGP provenance before publishing to any channel
         run: python3 agp-policy/scripts/enforce_agp_only.py artifact --candidate-dir candidate
       - name: Reverify immutable APK manifest identity
         env:
-          EXPECTED_SHA: ${{ inputs.expected_sha256 }}
-          CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+          CANDIDATE_RUN: ${{ needs.resolve.outputs.candidate_run_id }}
         run: |
           set -euo pipefail
           (cd candidate && sha256sum -c SHA256SUMS.txt)
@@ -354,16 +958,23 @@ jobs:
             --policy scripts/release-gate-policy.json \
             --candidate-dir candidate --expected-sha256 "$EXPECTED_SHA" \
             --candidate-run-id "$CANDIDATE_RUN" --result-file candidate/manifest-check.json
-      - name: Prove real remote write and delete access (three cloud channels)
+      - name: Prove real remote write and delete access
+        env:
+          RETRY_CHANNEL: ${{ needs.resolve.outputs.retry_channel }}
         run: |
           set -euo pipefail
           mkdir -p "$AD_RELEASE_DIR"
-          python3 scripts/publish_four_channels.py --preflight-write --channels github,onedrive,gdrive
+          if [[ "$RETRY_CHANNEL" == none ]]; then
+            channels=github,onedrive,gdrive
+          else
+            channels="$RETRY_CHANNEL"
+          fi
+          python3 scripts/publish_four_channels.py --preflight-write --channels "$channels"
       - name: Pin GitHub release tag to accepted candidate source SHA
         id: tag
         env:
           SOURCE_SHA: ${{ needs.gate.outputs.source_sha }}
-          EXPECTED_SHA: ${{ inputs.expected_sha256 }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
         run: |
           set -euo pipefail
           version="$(python3 -c 'import json;print(json.load(open("scripts/release-gate-policy.json"))["versionName"])')"
@@ -377,28 +988,131 @@ jobs:
           }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Upload one signed APK to the three remote channels
+      - name: Upload exact signed APK and idsig to hosted channels
         env:
           SOURCE_SHA: ${{ needs.gate.outputs.source_sha }}
-          EXPECTED_SHA: ${{ inputs.expected_sha256 }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+          EXPECTED_IDSIG_SHA: ${{ needs.gate.outputs.idsig_sha256 }}
           VERSION: ${{ steps.tag.outputs.version }}
+          RETRY_CHANNEL: ${{ needs.resolve.outputs.retry_channel }}
+          AD_GITHUB_REPO: OrekiDawson/AD-Oreki-Edition-Android
+          AD_ONEDRIVE_REMOTE: ${{ vars.AD_ONEDRIVE_REMOTE }}
+          AD_ONEDRIVE_DIR: ${{ vars.AD_ONEDRIVE_DIR }}
+          AD_GDRIVE_REMOTE: ${{ vars.AD_GDRIVE_REMOTE }}
+          AD_GDRIVE_DIR: ${{ vars.AD_GDRIVE_DIR }}
+          ACCEPTED_IDSIG_PATH: ${{ env.ACCEPTED_IDSIG_PATH }}
         run: |
           set -euo pipefail
           apk="$GITHUB_WORKSPACE/candidate/antimatter-dimensions.apk"
           report="$GITHUB_WORKSPACE/candidate/verify-release.json"
           manifest="$GITHUB_WORKSPACE/candidate/release-manifest.json"
           test -s "$apk" && test -s "$report" && test -s "$manifest"
-          [[ "$(sha256sum "$apk" | awk '{print $1}')" == "$EXPECTED_SHA" ]] || exit 1
+          [[ "$(sha256sum "$apk" | awk '{print $1}')" == "$EXPECTED_SHA" ]]
           export OREKI_SOURCE_COMMIT="$SOURCE_SHA"
-          python3 scripts/publish_four_channels.py --publish \
-            --channels github,onedrive,gdrive \
-            --apk "$apk" --version "$VERSION" --manifest "$manifest" \
-            --portable-verify-report "$report"
+          if [[ "$RETRY_CHANNEL" == none ]]; then
+            channels=(github onedrive gdrive)
+          else
+            read -r -a channels <<< "$RETRY_CHANNEL"
+          fi
+          failed=0
+          for channel in "${channels[@]}"; do
+            # The owner uploader promotes when all channels share one state file.
+            # One isolated state directory per call prevents promotion before the
+            # workflow has uploaded and observed the detached idsig on every channel.
+            if ! AD_RELEASE_DIR="$AD_RELEASE_DIR/$channel"               python3 scripts/publish_four_channels.py --publish                 --channels "$channel"                 --apk "$apk" --version "$VERSION" --manifest "$manifest"                 --portable-verify-report "$report"; then
+              failed=1
+            fi
+          done
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          channel = os.environ['RETRY_CHANNEL']
+          selected = ['github', 'onedrive', 'gdrive'] if channel == 'none' else [channel]
+          idsig = pathlib.Path(os.environ['ACCEPTED_IDSIG_PATH'])
+          apk = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'candidate/antimatter-dimensions.apk'
+          root = pathlib.Path(os.environ['AD_RELEASE_DIR'])
+          version = os.environ['VERSION']
+          tag = f"android-update-{version}-{os.environ['EXPECTED_SHA'][:8]}"
+          repo = os.environ['AD_GITHUB_REPO']
+          release_asset = f"AD-Oreki-Edition-{version}.apk.idsig"
+          expected_idsig = os.environ['EXPECTED_IDSIG_SHA']
+
+          def run(*args):
+              return subprocess.run(args, check=False, capture_output=True, text=True)
+
+          for target in selected:
+              state_path = root / target / 'release-info.json'
+              if not state_path.is_file():
+                  continue
+              state = json.loads(state_path.read_text(encoding='utf-8'))
+              if ((state.get('channels') or {}).get(target) or {}).get('status') != 'success':
+                  continue
+              if target == 'github':
+                  staged = root / 'github-assets'
+                  staged.mkdir(parents=True, exist_ok=True)
+                  asset = staged / release_asset
+                  asset.write_bytes(idsig.read_bytes())
+                  if run('sha256sum', str(asset)).stdout.split()[0] != expected_idsig:
+                      raise SystemExit('FAILED: staged GitHub idsig digest mismatch')
+                  release = run('gh', 'api', f'repos/{repo}/releases/tags/{tag}')
+                  if release.returncode != 0:
+                      raise SystemExit('FAILED: GitHub Release missing after APK delivery')
+                  data = json.loads(release.stdout)
+                  existing = next((item for item in data.get('assets', [])
+                                   if item.get('name') == release_asset), None)
+                  desired = 'sha256:' + expected_idsig
+                  if existing and existing.get('digest') != desired:
+                      raise SystemExit('FAILED: existing GitHub idsig digest differs')
+                  if not existing:
+                      uploaded = run('gh', 'release', 'upload', tag, str(asset), '--repo', repo)
+                      if uploaded.returncode != 0:
+                          raise SystemExit('FAILED: GitHub idsig upload failed')
+                  release = run('gh', 'api', f'repos/{repo}/releases/tags/{tag}')
+                  data = json.loads(release.stdout) if release.returncode == 0 else {}
+                  if not any(item.get('name') == release_asset and item.get('digest') == desired
+                             and item.get('state') == 'uploaded'
+                             for item in data.get('assets', [])):
+                      raise SystemExit('FAILED: GitHub idsig asset not observed with exact digest')
+              elif target in ('onedrive', 'gdrive'):
+                  remote = os.environ.get('AD_ONEDRIVE_REMOTE' if target == 'onedrive' else 'AD_GDRIVE_REMOTE')
+                  directory = os.environ.get('AD_ONEDRIVE_DIR' if target == 'onedrive' else 'AD_GDRIVE_DIR')
+                  if not remote or not directory:
+                      raise SystemExit(f'BLOCKED: {target} remote/directory is not configured')
+                  target_path = f"{remote}:{directory.strip('/')}/AD-Oreki-Edition-Stable.apk.idsig"
+                  copied = run('rclone', 'copyto', str(idsig), target_path, '--retries', '3')
+                  if copied.returncode != 0:
+                      raise SystemExit(f'FAILED: {target} idsig copyto exited {copied.returncode}')
+                  metadata = run('rclone', 'lsjson', target_path, '--stat')
+                  try:
+                      remote_size = int(json.loads(metadata.stdout).get('Size', -1))
+                  except (json.JSONDecodeError, TypeError, ValueError):
+                      remote_size = -1
+                  if remote_size != idsig.stat().st_size:
+                      raise SystemExit(f'FAILED: {target} idsig size mismatch')
+                  apk_target = f"{remote}:{directory.strip('/')}/AD-Oreki-Edition-Stable.apk"
+                  apk_meta = run('rclone', 'lsjson', apk_target, '--stat')
+                  try:
+                      apk_size = int(json.loads(apk_meta.stdout).get('Size', -1))
+                  except (json.JSONDecodeError, TypeError, ValueError):
+                      apk_size = -1
+                  if apk_size != apk.stat().st_size:
+                      raise SystemExit(f'FAILED: {target} APK size mismatch')
+              else:
+                  raise SystemExit(f'BLOCKED: unsupported hosted channel {target}')
+          (root / 'idsig-delivered.json').write_text(
+              json.dumps({'selected_channels': selected, 'idsig_sha256': expected_idsig},
+                         ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          PY
+          test "$failed" -eq 0
+
       - name: Verify GitHub Release tag and published SHA
         env:
           SOURCE_SHA: ${{ needs.gate.outputs.source_sha }}
           TAG: ${{ steps.tag.outputs.tag }}
-          EXPECTED_SHA: ${{ inputs.expected_sha256 }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
         run: |
           set -euo pipefail
           [[ "$(gh api "repos/$AD_GITHUB_REPO/git/ref/tags/$TAG" --jq '.object.sha')" == "$SOURCE_SHA" ]] || exit 1
@@ -406,36 +1120,265 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           gh release download "$TAG" --repo "$AD_GITHUB_REPO" --pattern '*.sha256' --dir "$tmp"
           [[ "$(awk 'NR==1 {print $1}' "$tmp"/*.sha256)" == "$EXPECTED_SHA" ]] || exit 1
-      - name: Record exact-SHA channel statuses
+      - name: Record four-channel unified status and single-channel retry
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
-          EXPECTED_SHA: ${{ inputs.expected_sha256 }}
+          EXPECTED_SHA: ${{ needs.resolve.outputs.expected_sha256 }}
+          EXPECTED_IDSIG_SHA: ${{ needs.gate.outputs.idsig_sha256 }}
+          IDSIG_NAME: ${{ needs.gate.outputs.idsig_name }}
+          SIGNING_PROVENANCE_SHA: ${{ needs.gate.outputs.signing_provenance_sha256 }}
+          ACCEPTANCE_COMMIT: ${{ needs.resolve.outputs.acceptance_commit_sha }}
+          ACCEPTANCE_PATH: ${{ needs.resolve.outputs.acceptance_path }}
+          ACCEPTANCE_BLOB_SHA: ${{ needs.resolve.outputs.acceptance_blob_sha }}
+          CANDIDATE_RUN_ID: ${{ needs.resolve.outputs.candidate_run_id }}
+          VERIFICATION_RUN_ID: ${{ needs.resolve.outputs.verification_run_id }}
+          SOURCE_SHA: ${{ needs.gate.outputs.source_sha }}
+          WEB_REF: ${{ needs.gate.outputs.web_ref }}
+          VERSION_NAME: ${{ needs.gate.outputs.version_name }}
+          RETRY_CHANNEL: ${{ needs.resolve.outputs.retry_channel }}
+          RETRY_FROM_RUN_ID: ${{ needs.resolve.outputs.retry_from_run_id }}
+          PREVIOUS_ARTIFACT: ${{ needs.resolve.outputs.previous_artifact }}
+          AD_RELEASE_DIR: ${{ github.workspace }}/.oreki-release-state
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RETRY_FROM_RUN_ID" ]]; then
+            scratch="$(mktemp -d)"
+            trap 'rm -rf "$scratch"' EXIT
+            gh run download "$RETRY_FROM_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name ad-oreki-unified-release-status --dir "$scratch"
+            previous_file="$(find "$scratch" -type f -name '*.json' -print -quit)"
+            test -n "$previous_file"
+            cp "$previous_file" "$RUNNER_TEMP/previous-unified-release-status.json"
+          fi
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          expected = os.environ['EXPECTED_SHA']
+          expected_idsig = os.environ.get('EXPECTED_IDSIG_SHA', '')
+          idsig_name = os.environ.get('IDSIG_NAME', '')
+          root = pathlib.Path(os.environ['AD_RELEASE_DIR'])
+          previous = None
+          previous_path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'previous-unified-release-status.json'
+          if previous_path.is_file():
+              previous = json.loads(previous_path.read_text(encoding='utf-8'))
+          previous_artifact = json.loads(os.environ.get('PREVIOUS_ARTIFACT') or '{}')
+          if os.environ['RETRY_CHANNEL'] != 'none':
+              if previous_artifact.get('apk_sha256') != expected:
+                  raise SystemExit('BLOCKED: retry source APK SHA differs from current acceptance')
+              if previous_artifact.get('idsig_sha256') != expected_idsig:
+                  raise SystemExit('BLOCKED: retry source idsig SHA differs from current acceptance')
+              if previous_artifact.get('signing_provenance_sha256') != os.environ['SIGNING_PROVENANCE_SHA']:
+                  raise SystemExit('BLOCKED: retry source signing provenance differs')
+          statuses = {}
+          for channel in ('github', 'onedrive', 'gdrive'):
+              state_path = root / channel / 'release-info.json'
+              state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.is_file() else {}
+              item = ((state.get('channels') or {}).get(channel) or {})
+              value = item.get('status')
+              statuses[channel] = {
+                  'status': 'PASS' if value == 'success' else ('FAILED' if value == 'failed' else 'BLOCKED'),
+                  'detail': item.get('detail', 'not attempted'),
+              }
+          if previous:
+              carried = previous.get('channels') or {}
+              for channel in ('github', 'onedrive', 'gdrive'):
+                  if channel != os.environ['RETRY_CHANNEL'] and (carried.get(channel) or {}).get('status') == 'PASS':
+                      statuses[channel] = dict(carried[channel])
+                      statuses[channel]['carried_from_run_id'] = int(os.environ['RETRY_FROM_RUN_ID'])
+          statuses['local'] = {
+              'status': 'BLOCKED',
+              'detail': 'local (dev pull): No authenticated trusted local runner is configured; no runner, key, or transport was invented',
+          }
+          hosted_pass = all(statuses[channel]['status'] == 'PASS'
+                            for channel in ('github', 'onedrive', 'gdrive'))
+          if os.environ['RETRY_CHANNEL'] != 'none' and not hosted_pass:
+              statuses[os.environ['RETRY_CHANNEL']]['detail'] += '; prior channel PASS evidence was not sufficient for stable promotion'
+          selected = (['github', 'onedrive', 'gdrive'] if os.environ['RETRY_CHANNEL'] == 'none'
+                      else [os.environ['RETRY_CHANNEL']])
+          report = {
+              'schema': 1,
+              'status': 'BLOCKED',
+              'hosted_status': 'PASS' if hosted_pass else 'BLOCKED',
+              'release_status': 'PRERELEASE',
+              'acceptance': {
+                  'commit': os.environ['ACCEPTANCE_COMMIT'],
+                  'path': os.environ['ACCEPTANCE_PATH'],
+                  'blob_sha': os.environ['ACCEPTANCE_BLOB_SHA'],
+              },
+              'artifact': {
+                  'candidate_run_id': int(os.environ['CANDIDATE_RUN_ID']),
+                  'verification_run_id': int(os.environ['VERIFICATION_RUN_ID']),
+                  'source_sha': os.environ['SOURCE_SHA'],
+                  'web_ref': os.environ['WEB_REF'],
+                  'version_name': os.environ['VERSION_NAME'],
+                  'apk_sha256': expected,
+                  'idsig_name': idsig_name,
+                  'idsig_sha256': expected_idsig,
+                  'signing_provenance_sha256': os.environ['SIGNING_PROVENANCE_SHA'],
+              },
+              'retry': {
+                  'requested_channel': os.environ['RETRY_CHANNEL'],
+                  'selected_channels': selected,
+                  'from_run_id': int(os.environ['RETRY_FROM_RUN_ID']) if os.environ['RETRY_FROM_RUN_ID'] else None,
+              },
+              'channels': statuses,
+              'summary': {
+                  'hosted_passed': hosted_pass,
+                  'local_passed': False,
+                  'four_channel_complete': False,
+              },
+          }
+          if os.environ['JOB_STATUS'] != 'success':
+              report['hosted_status'] = 'BLOCKED'
+              report['release_status'] = 'BLOCKED'
+          out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'unified-release-status.json'
+          out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
+              stream.write('## Android Stable 四渠道统一交付\n\n')
+              stream.write(f"Hosted：**{report['hosted_status']}**\n\n")
+              stream.write(f"Release：**{report['release_status']}**\n\n")
+              for channel in ('github', 'onedrive', 'gdrive', 'local'):
+                  item = statuses[channel]
+                  stream.write(f"- `{channel}`: **{item['status']}** — {item.get('detail', '')}\n")
+              stream.write('\n四渠道整体：**BLOCKED**（本地可信 runner 未接入）\n')
+          PY
+      - name: Ensure unified status exists after any earlier failure
+        if: always()
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json,os,pathlib
-          source=pathlib.Path(os.environ["AD_RELEASE_DIR"])/"release-info.json"
-          state=json.loads(source.read_text()) if source.is_file() else {}
-          expected=os.environ["EXPECTED_SHA"]
-          remote=("onedrive","gdrive","github")
-          channels={k:((state.get("channels") or {}).get(k) or {}).get("status","NOT RUN")
-                    for k in remote}
-          # Local fourth channel is completed by the dev machine pull, not here.
-          channels["local"]="NOT RUN (dev machine pull)"
-          passed=(os.environ["JOB_STATUS"]=="success" and state.get("apk_sha256")==expected
-                  and all(channels[k]=="success" for k in remote))
-          report={"apk_sha256":expected,"status":"PASS" if passed else "BLOCKED",
-                  "remote_channels":{k:channels[k] for k in remote},
-                  "local_channel":channels["local"],
-                  "channels":channels}
-          out=pathlib.Path(os.environ["RUNNER_TEMP"])/"unified-release-status.json"
-          out.write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
-          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
-              f.write("## Remote delivery (3 channels)\nStatus: **"+report["status"]+"**\n")
-              for k in remote:
-                  f.write(f"- {k}: {channels[k]}\n")
-              f.write(f"- local (dev pull): {channels['local']}\n")
+          import json
+          import os
+          import pathlib
+
+          path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'unified-release-status.json'
+          gate_status = pathlib.Path('.release-resolution/status.json')
+          if path.is_file():
+              raise SystemExit(0)
+          if gate_status.is_file():
+              candidate = json.loads(gate_status.read_text(encoding='utf-8'))
+              if candidate.get('artifact') and candidate.get('acceptance'):
+                  path.write_bytes(gate_status.read_bytes())
+                  raise SystemExit(0)
+          reason = 'Stable release stopped before channel reconciliation'
+          report = {
+              'schema': 1,
+              'status': 'BLOCKED',
+              'hosted_status': 'BLOCKED',
+              'release_status': 'BLOCKED',
+              'reason': reason,
+              'channels': {
+                  'github': {'status': 'BLOCKED', 'detail': reason},
+                  'onedrive': {'status': 'BLOCKED', 'detail': reason},
+                  'gdrive': {'status': 'BLOCKED', 'detail': reason},
+                  'local': {
+                      'status': 'BLOCKED',
+                      'detail': 'local (dev pull): No authenticated trusted local runner is configured',
+                  },
+              },
+          }
+          path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          PY
+      - name: Reconcile final channel JSON and stable promotion
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          AD_GITHUB_REPO: OrekiDawson/AD-Oreki-Edition-Android
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'unified-release-status.json'
+          report = json.loads(path.read_text(encoding='utf-8'))
+          channels = report.get('channels') or {}
+          retry_channel = report.get('retry', {}).get('requested_channel')
+          if retry_channel and retry_channel != 'none':
+              artifact = report.get('artifact') or {}
+              acceptance = report.get('acceptance') or {}
+              for name in ('github', 'onedrive', 'gdrive'):
+                  item = channels.get(name) or {}
+                  if name != retry_channel and item.get('carried_from_run_id'):
+                      if item.get('status') != 'PASS':
+                          report['hosted_status'] = 'BLOCKED'
+                          report['release_status'] = 'BLOCKED'
+          if os.environ['JOB_STATUS'] != 'success':
+              report['hosted_status'] = 'BLOCKED'
+              report['release_status'] = 'BLOCKED'
+          hosted_pass = (
+              report.get('hosted_status') == 'PASS' and
+              all((channels.get(name) or {}).get('status') == 'PASS'
+                  for name in ('github', 'onedrive', 'gdrive'))
+          )
+          channels['local'] = {
+              'status': 'BLOCKED',
+              'detail': 'local (dev pull): no authenticated trusted runner configured',
+          }
+          report['channels'] = channels
+          report['status'] = 'BLOCKED'
+          report['summary'] = {
+              'hosted_passed': hosted_pass,
+              'local_passed': False,
+              'four_channel_complete': False,
+          }
+          if hosted_pass and report.get('release_status') != 'STABLE' and os.environ['JOB_STATUS'] == 'success':
+              repo = os.environ['AD_GITHUB_REPO']
+              version = report['artifact']['version_name']
+              tag = f"android-update-{version}-{report['artifact']['apk_sha256'][:8]}"
+              promoted = subprocess.run(
+                  ['gh', 'release', 'edit', tag, '--repo', repo,
+                   '--prerelease=false', '--latest'],
+                  check=False, capture_output=True, text=True,
+              )
+              if promoted.returncode:
+                  report['release_status'] = 'BLOCKED'
+                  report['hosted_status'] = 'BLOCKED'
+                  channels['github'] = {
+                      'status': 'FAILED',
+                      'detail': f'stable promotion exited {promoted.returncode}',
+                  }
+              else:
+                  view = subprocess.run(
+                      ['gh', 'release', 'view', tag, '--repo', repo,
+                       '--json', 'isDraft,isPrerelease'],
+                      check=False, capture_output=True, text=True,
+                  )
+                  try:
+                      state = json.loads(view.stdout) if view.returncode == 0 else {}
+                  except json.JSONDecodeError:
+                      state = {}
+                  if state.get('isDraft') is False and state.get('isPrerelease') is False:
+                      report['release_status'] = 'STABLE'
+                  else:
+                      report['release_status'] = 'BLOCKED'
+                      report['hosted_status'] = 'BLOCKED'
+                      channels['github'] = {
+                          'status': 'FAILED',
+                          'detail': 'stable promotion not observed',
+                      }
+          path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          persisted = pathlib.Path('.release-resolution/status.json')
+          persisted.parent.mkdir(parents=True, exist_ok=True)
+          persisted.write_bytes(path.read_bytes())
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
+              stream.write('## Android Stable 最终状态\n\n')
+              stream.write(f"Hosted：**{report.get('hosted_status')}**\n\n")
+              stream.write(f"Release：**{report.get('release_status')}**\n\n")
+              for name in ('github', 'onedrive', 'gdrive', 'local'):
+                  item = (channels.get(name) or {'status': 'BLOCKED', 'detail': 'missing'})
+                  stream.write(f"- `{name}`: **{item['status']}** — {item.get('detail', '')}\n")
+          if report.get('hosted_status') != 'PASS':
+              raise SystemExit(1)
           PY
       - name: Upload channel status artifact
         if: always()
@@ -443,7 +1386,7 @@ jobs:
         with:
           name: ad-oreki-unified-release-status
           path: ${{ runner.temp }}/unified-release-status.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
       - name: Remove ephemeral cloud OAuth secrets
         if: always()

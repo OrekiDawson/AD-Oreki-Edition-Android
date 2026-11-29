@@ -244,8 +244,7 @@ jobs:
             .github/workflows/release-gate-unified.yml \
             .github/workflows/release-unified.yml \
             .github/workflows/release-validate-unified.yml \
-            .github/workflows/prerelease-unified.yml \
-            .github/workflows/hosted-cloud-delivery-unified.yml
+            .github/workflows/prerelease-unified.yml
       - name: Enforce single-repo migration safety invariants
         run: python3 -m unittest discover -s scripts/tests -p 'test_ci_migration.py' -v
       - name: Test fail-closed AGP-only production policy
@@ -260,8 +259,8 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_local_pull.py' -v
       - name: Test acceptance.json builder (fail-closed, no fabricated evidence)
         run: python3 -m unittest discover -s scripts/tests -p 'test_build_acceptance_json.py' -v
-      - name: Test hosted cloud delivery workflow contract
-        run: python3 -m unittest discover -s scripts/tests -p 'test_hosted_cloud_delivery_workflow.py' -v
+      - name: Test unified release automation contract
+        run: python3 -m unittest discover -s scripts/tests -p 'test_release_automation_contract.py' -v
       - name: Test AGP phase-1 parity helpers
         run: python3 -m unittest discover -s scripts/tests -p 'test_agp_parity.py' -v
       - name: Test AGP phase-3 full-game input preparation

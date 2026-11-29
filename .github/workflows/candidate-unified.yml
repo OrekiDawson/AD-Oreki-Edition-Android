@@ -1,6 +1,10 @@
 name: Android candidate build
 
 'on':
+  workflow_run:
+    workflows: ["Android 源码持续集成"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       source_sha:
@@ -25,7 +29,12 @@ jobs:
     # Pre-merge validation dispatches come from the migration branch, but the
     # source being built is always an approved main commit. A dispatch from main
     # additionally requires the requested SHA to be the dispatched commit.
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/r105-public-build-migration'
+    if: >-
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/r105-public-build-migration') &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -43,6 +52,7 @@ jobs:
           REQUEST_SOURCE: ${{ github.event.client_payload.source_repository }}
           REQUEST_SHA: ${{ github.event.client_payload.source_sha }}
           MANUAL_SHA: ${{ inputs.source_sha }}
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == repository_dispatch ]]; then
@@ -51,6 +61,8 @@ jobs:
               exit 1
             }
             sha="$REQUEST_SHA"
+          elif [[ "$EVENT_NAME" == workflow_run ]]; then
+            sha="$TRIGGER_SHA"
           elif [[ "$EVENT_NAME" == workflow_dispatch ]]; then
             sha="$MANUAL_SHA"
           else
@@ -58,7 +70,7 @@ jobs:
             exit 1
           fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source SHA"; exit 1; }
-          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+          if [[ "$EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/main" ]]; then
             [[ "$sha" == "$GITHUB_SHA" ]] || {
               echo "::error::Requested source must be the current approved main SHA"
               exit 1
@@ -92,10 +104,20 @@ jobs:
               exit 1
             }
           echo "::notice::Public source policy passed; full-game build remains required in this workflow"
+      - name: Mint optional short-lived cross-repository App token
+        id: cross-repo-token
+        if: vars.OREKI_CD_APP_ID != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OREKI_CD_APP_ID }}
+          private-key: ${{ secrets.OREKI_CD_APP_PRIVATE_KEY }}
+          owner: OrekiDawson
+          repositories: AD-Oreki-Edition-Web
+
       - name: Require immutable Web strategy source from Web main
         id: web
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.cross-repo-token.outputs.token || github.token }}
           WEB_REF: ${{ vars.OREKI_WEB_REF }}
         run: |
           set -euo pipefail
@@ -497,7 +519,98 @@ jobs:
           test -x "$signer"
           cand="$GITHUB_WORKSPACE/candidate"
           "$signer" verify --verbose --print-certs "$cand/antimatter-dimensions.apk" > "$cand/signature.txt"
+          grep -Eq '^Verified using v3 scheme \(APK Signature Scheme v3\): true$' "$cand/signature.txt"
           python3 "$GITHUB_WORKSPACE/source/scripts/verify_apk_v3.py" "$cand/antimatter-dimensions.apk" "$cand/signature.txt" "$EXPECTED_CERT_SHA256"
+      - name: Record signing-scheme provenance without claiming production readiness
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+
+          candidate = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'candidate'
+          apk = candidate / 'antimatter-dimensions.apk'
+          idsig = apk.with_name(apk.name + '.idsig')
+          idsig_sha = hashlib.sha256(idsig.read_bytes()).hexdigest() if idsig.is_file() else None
+          paired_output = ""
+          paired = False
+          if idsig.is_file():
+              signer = pathlib.Path(os.environ["ANDROID_SDK_ROOT"]) / "build-tools/37.0.0/apksigner"
+              result = subprocess.run(
+                  [str(signer), "verify", "--verbose", "--print-certs",
+                   "--v4-signature-file", str(idsig), str(apk)],
+                  capture_output=True, text=True, check=False,
+              )
+              if result.returncode == 0:
+                  paired_output = result.stdout
+                  paired = True
+          def verified_paired(label):
+              match = re.search(rf'^Verified using {re.escape(label)}.*?: (true|false)$',
+                                paired_output, re.MULTILINE)
+              return bool(match and match.group(1) == 'true')
+          v3 = verified_paired('v3 scheme (APK Signature Scheme v3)')
+          v31 = verified_paired('v3.1 scheme (APK Signature Scheme v3.1)')
+          v32 = verified_paired('v3.2 scheme (APK Signature Scheme v3.2)')
+          v4 = verified_paired('v4 scheme (APK Signature Scheme v4)')
+          ready = bool(paired and v3 and v32 and v4 and idsig.is_file())
+          provenance = {
+              'schema': 1,
+              'apk_file': apk.name,
+              'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
+              'schemes': {'v3': v3, 'v31': v31, 'v32': v32, 'v4': v4},
+              'idsig': ({
+                  'name': idsig.name,
+                  'sha256': idsig_sha,
+                  'size': idsig.stat().st_size,
+                  'paired_v4_verified': paired,
+              } if idsig.is_file() else None),
+              'delivery_eligible': ready,
+              'delivery_status': 'PASS' if ready else 'BLOCKED',
+              'blocked_reason': None if ready else 'formal V3.0 + V3.2 mixed signature and detached V4 idsig are not both proven',
+          }
+          provenance_path = candidate / 'signing-provenance.json'
+          provenance_path.write_text(json.dumps(provenance, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          provenance_sha = hashlib.sha256(provenance_path.read_bytes()).hexdigest()
+          metadata_path = candidate / 'candidate-metadata.json'
+          metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+          metadata['signing'] = {
+              'provenance_file': provenance_path.name,
+              'provenance_sha256': provenance_sha,
+              'delivery_eligible': ready,
+              'delivery_status': provenance['delivery_status'],
+          }
+          metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          sums_path = candidate / 'SHA256SUMS.txt'
+          expected_files = [
+              'antimatter-dimensions.apk', 'agp-provenance.json',
+              'candidate-metadata.json', 'release-manifest.json',
+              'signing-provenance.json',
+          ]
+          sums_path.write_text('\n'.join(
+              hashlib.sha256((candidate / name).read_bytes()).hexdigest() + '  ' + name
+              for name in expected_files
+          ) + '\n', encoding='utf-8')
+          print(f"signing provenance: delivery_status={provenance['delivery_status']} v3={v3} v32={v32} v4={v4}")
+          PY
+
+      - name: Record signing eligibility in job summary
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          provenance = json.loads(pathlib.Path(os.environ['GITHUB_WORKSPACE'], 'candidate', 'signing-provenance.json').read_text(encoding='utf-8'))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
+              stream.write('## Candidate signing provenance\n\n')
+              stream.write(f"Status: **{provenance['delivery_status']}**\n\n")
+              stream.write(f"Schemes: `{json.dumps(provenance['schemes'], sort_keys=True)}`\n\n")
+              stream.write(f"Reason: {provenance.get('blocked_reason') or 'formal pair proven'}\n")
+          PY
       - name: Upload candidate (not a stable release)
         uses: actions/upload-artifact@v7
         with:

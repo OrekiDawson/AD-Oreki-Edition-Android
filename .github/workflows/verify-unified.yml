@@ -76,6 +76,40 @@ jobs:
           meta = json.loads((d / 'candidate-metadata.json').read_text())
           release = json.loads((d / 'verify-release.json').read_text())
           patch = json.loads((d / 'verify-patch-contract.json').read_text())
+          signing_path = d / 'signing-provenance.json'
+          if not signing_path.is_file():
+              sys.exit('FAIL: Candidate artifact is missing signing-provenance.json')
+          signing_bytes = signing_path.read_bytes()
+          signing = json.loads(signing_bytes)
+          signing_sha = hashlib.sha256(signing_bytes).hexdigest()
+          if ((meta.get('signing') or {}).get('provenance_sha256') != signing_sha or
+                  (meta.get('signing') or {}).get('delivery_eligible') is not signing.get('delivery_eligible') or
+                  (meta.get('signing') or {}).get('delivery_status') != signing.get('delivery_status')):
+              sys.exit('FAIL: Candidate signing provenance does not match candidate metadata')
+          if signing.get('apk_file') != apk.name or signing.get('apk_sha256') != sha:
+              sys.exit('FAIL: Signing provenance is bound to another APK')
+          schemes = signing.get('schemes') or {}
+          idsig = signing.get('idsig') or {}
+          delivery_eligible = (
+              signing.get('delivery_eligible') is True and
+              signing.get('delivery_status') == 'PASS' and
+              schemes.get('v3') is True and schemes.get('v32') is True and
+              schemes.get('v4') is True and idsig.get('paired_v4_verified') is True and
+              idsig.get('name') == apk.name + '.idsig' and
+              re.fullmatch(r'[0-9a-f]{64}', str(idsig.get('sha256') or '')) is not None
+          )
+          if delivery_eligible:
+              idsig_path = d / idsig['name']
+              actual_idsig = {
+                  'name': idsig['name'],
+                  'sha256': hashlib.sha256(idsig_path.read_bytes()).hexdigest(),
+                  'size': idsig_path.stat().st_size,
+                  'paired_v4_verified': True,
+              }
+              if any(signing['idsig'].get(key) != value for key, value in actual_idsig.items()):
+                  sys.exit('FAIL: Candidate idsig differs from its signing provenance')
+          elif signing.get('delivery_status') != 'BLOCKED' or not signing.get('blocked_reason'):
+              sys.exit('FAIL: Ineligible signing provenance must be explicit BLOCKED with a reason')
           if meta.get('candidate_run_id') != int(os.environ['CANDIDATE_RUN_ID']):
               sys.exit('FAIL: Candidate run ID does not match downloaded artifact')
           if meta.get('source_repository') != 'OrekiDawson/AD-Oreki-Edition-Android':
@@ -102,7 +136,9 @@ jobs:
               'source_sha': meta['source_sha'],
               'web_ref': meta['web_ref'],
               'sha256': sha,
-              'manifest_sha256': __import__('hashlib').sha256((d / 'release-manifest.json').read_bytes()).hexdigest()
+              'manifest_sha256': __import__('hashlib').sha256((d / 'release-manifest.json').read_bytes()).hexdigest(),
+              'delivery_eligible': delivery_eligible,
+              'delivery_status': 'PASS' if delivery_eligible else 'BLOCKED',
           }, sort_keys=True) + '\n')
           print('PASS: Candidate run, source SHA, APK hash and all contract checks')
           PY
@@ -206,8 +242,10 @@ jobs:
           import json, os, pathlib
           d = pathlib.Path('candidate')
           checked = json.loads((d / 'verified-identity.json').read_text())
+          signing = json.loads((d / 'signing-provenance.json').read_text(encoding='utf-8'))
+          delivery_eligible = checked.get('delivery_eligible') is True
           receipt = {
-              'status': 'PASS',
+              'status': 'PASS' if delivery_eligible else 'BLOCKED',
               'candidate_run_id': int(os.environ['CANDIDATE_RUN_ID']),
               'verification_run_id': int(os.environ['GITHUB_RUN_ID']),
               'source_sha': checked['source_sha'],
@@ -218,10 +256,13 @@ jobs:
               'versionName': os.environ['EXPECTED_VERSION_NAME'],
               'versionCode': os.environ['EXPECTED_VERSION_CODE'],
               'baselineVersion': '3.21.0',
-              'gameplay_acceptance': 'NOT RUN'
+              'gameplay_acceptance': 'NOT RUN',
+              'signing': signing,
+              'delivery_eligible': delivery_eligible,
+              'delivery_status': 'PASS' if delivery_eligible else 'BLOCKED',
           }
           pathlib.Path('verification-record.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
-          print('PASS: Verification receipt for candidate run', receipt['candidate_run_id'])
+          print(f"VERIFY: receipt status={receipt['delivery_status']} for candidate run {receipt['candidate_run_id']}")
           PY
           echo "### APK verification succeeded (not gameplay acceptance)" >> "$GITHUB_STEP_SUMMARY"
           cat verification-record.json >> "$GITHUB_STEP_SUMMARY"
