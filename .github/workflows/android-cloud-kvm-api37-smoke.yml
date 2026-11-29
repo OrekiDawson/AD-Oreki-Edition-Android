@@ -267,9 +267,18 @@ jobs:
 
           adb -s "$ANDROID_SERIAL" install -r candidate/antimatter-dimensions.apk \
             | tee smoke-evidence/install.txt
-          installed_sha="$(adb -s "$ANDROID_SERIAL" shell pm path "$PACKAGE" | tr -d '\r' | sed 's/^package://')"
-          adb -s "$ANDROID_SERIAL" shell sha256sum "${installed_sha#/}" 2>/dev/null \
-            | tee smoke-evidence/installed-apk-sha.txt || true
+          installed_path="$(adb -s "$ANDROID_SERIAL" shell pm path "$PACKAGE" \
+            | tr -d '\r' | sed -n 's@^package:\(.*\/base\.apk\)$@\1@p')"
+          if [[ "$installed_path" != /*/base.apk || "$installed_path" == *$'\n'* ]]; then
+            echo '::error::ADB did not report exactly one installed base APK'
+            exit 1
+          fi
+          installed_hash="$(adb -s "$ANDROID_SERIAL" shell sha256sum "$installed_path" \
+            | tr -d '\r' | tee smoke-evidence/installed-apk-sha.txt | cut -d' ' -f1)"
+          if [[ "$installed_hash" != "$EXPECTED_APK_SHA" ]]; then
+            echo '::error::Installed base APK SHA-256 differs from the verified candidate'
+            exit 1
+          fi
           adb -s "$ANDROID_SERIAL" logcat -c
           adb -s "$ANDROID_SERIAL" shell am force-stop "$PACKAGE"
           start_output="$(adb -s "$ANDROID_SERIAL" shell am start -W -n "$PACKAGE/$MAIN_ACTIVITY")"
