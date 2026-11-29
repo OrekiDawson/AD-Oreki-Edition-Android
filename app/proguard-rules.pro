@@ -27,6 +27,9 @@
 
 # (2) GameApi 反射入口类（类名、字段名、方法名都是固定混淆名常量）
 -keep class kajfosz.antimatterdimensions.MainActivity { *; }
+-keep class kajfosz.antimatterdimensions.mainactivity.MainActivityRealityKt$confirmReality$1 {
+    public static java.lang.Object g(vv3, oreki.shadow.kotlin.coroutines.jvm.internal.ContinuationImpl);
+}
 -keep class kajfosz.antimatterdimensions.App { *; }
 -keep class kajfosz.antimatterdimensions.BigDouble { *; }
 -keep class kajfosz.antimatterdimensions.BitSet { *; }

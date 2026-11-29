@@ -262,7 +262,7 @@ object OrekiRealityPacing {
         }
     }
 
-    /** 每次真实重置成功后由 OrekiReality.smali 调用，重置计时。 */
+    /** 每次真实重置成功后由 OrekiReality 调用，重置计时。 */
     @JvmStatic
     fun onRealityReset(nowMs: Long) {
         resetCount += 1
