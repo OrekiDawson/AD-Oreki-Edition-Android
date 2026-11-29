@@ -122,6 +122,13 @@ class ReleaseAutomationContractTests(unittest.TestCase):
                 self.assertIn(needle, self.release)
         self.assertNotIn("--retry-failed", self.release)
 
+    def test_missing_local_receipt_blocks_stable_promotion(self):
+        self.assertNotIn("--prerelease=false", self.release)
+        steps = self.release_doc["jobs"]["publish"]["steps"]
+        finalize = next(step["run"] for step in steps if step["name"] == "Record hosted delivery and the missing local receipt")
+        self.assertIn("report['release_status'] = 'BLOCKED'", finalize)
+        self.assertIn("if not report['summary']['four_channel_complete']:", finalize)
+
     def test_candidate_and_verify_do_not_add_long_lived_pats(self):
         for text in (self.candidate, self.verify):
             self.assertIn("${{ github.token }}", text)

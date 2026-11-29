@@ -1019,7 +1019,9 @@ jobs:
             # The owner uploader promotes when all channels share one state file.
             # One isolated state directory per call prevents promotion before the
             # workflow has uploaded and observed the detached idsig on every channel.
-            if ! AD_RELEASE_DIR="$AD_RELEASE_DIR/$channel"               python3 scripts/publish_four_channels.py --publish                 --channels "$channel"                 --apk "$apk" --version "$VERSION" --manifest "$manifest"                 --portable-verify-report "$report"; then
+            if ! AD_RELEASE_DIR="$AD_RELEASE_DIR/$channel" python3 scripts/publish_four_channels.py --publish \
+              --channels "$channel" --apk "$apk" --version "$VERSION" --manifest "$manifest" \
+              --portable-verify-report "$report"; then
               failed=1
             fi
           done
@@ -1285,33 +1287,20 @@ jobs:
           }
           path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
           PY
-      - name: Reconcile final channel JSON and stable promotion
+      - name: Record hosted delivery and the missing local receipt
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
-          AD_GITHUB_REPO: OrekiDawson/AD-Oreki-Edition-Android
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import json
           import os
           import pathlib
-          import subprocess
 
           path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'unified-release-status.json'
           report = json.loads(path.read_text(encoding='utf-8'))
           channels = report.get('channels') or {}
-          retry_channel = report.get('retry', {}).get('requested_channel')
-          if retry_channel and retry_channel != 'none':
-              artifact = report.get('artifact') or {}
-              acceptance = report.get('acceptance') or {}
-              for name in ('github', 'onedrive', 'gdrive'):
-                  item = channels.get(name) or {}
-                  if name != retry_channel and item.get('carried_from_run_id'):
-                      if item.get('status') != 'PASS':
-                          report['hosted_status'] = 'BLOCKED'
-                          report['release_status'] = 'BLOCKED'
           if os.environ['JOB_STATUS'] != 'success':
               report['hosted_status'] = 'BLOCKED'
               report['release_status'] = 'BLOCKED'
@@ -1331,41 +1320,7 @@ jobs:
               'local_passed': False,
               'four_channel_complete': False,
           }
-          if hosted_pass and report.get('release_status') != 'STABLE' and os.environ['JOB_STATUS'] == 'success':
-              repo = os.environ['AD_GITHUB_REPO']
-              version = report['artifact']['version_name']
-              tag = f"android-update-{version}-{report['artifact']['apk_sha256'][:8]}"
-              promoted = subprocess.run(
-                  ['gh', 'release', 'edit', tag, '--repo', repo,
-                   '--prerelease=false', '--latest'],
-                  check=False, capture_output=True, text=True,
-              )
-              if promoted.returncode:
-                  report['release_status'] = 'BLOCKED'
-                  report['hosted_status'] = 'BLOCKED'
-                  channels['github'] = {
-                      'status': 'FAILED',
-                      'detail': f'stable promotion exited {promoted.returncode}',
-                  }
-              else:
-                  view = subprocess.run(
-                      ['gh', 'release', 'view', tag, '--repo', repo,
-                       '--json', 'isDraft,isPrerelease'],
-                      check=False, capture_output=True, text=True,
-                  )
-                  try:
-                      state = json.loads(view.stdout) if view.returncode == 0 else {}
-                  except json.JSONDecodeError:
-                      state = {}
-                  if state.get('isDraft') is False and state.get('isPrerelease') is False:
-                      report['release_status'] = 'STABLE'
-                  else:
-                      report['release_status'] = 'BLOCKED'
-                      report['hosted_status'] = 'BLOCKED'
-                      channels['github'] = {
-                          'status': 'FAILED',
-                          'detail': 'stable promotion not observed',
-                      }
+          report['release_status'] = 'BLOCKED'
           path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
           persisted = pathlib.Path('.release-resolution/status.json')
           persisted.parent.mkdir(parents=True, exist_ok=True)
@@ -1377,7 +1332,7 @@ jobs:
               for name in ('github', 'onedrive', 'gdrive', 'local'):
                   item = (channels.get(name) or {'status': 'BLOCKED', 'detail': 'missing'})
                   stream.write(f"- `{name}`: **{item['status']}** — {item.get('detail', '')}\n")
-          if report.get('hosted_status') != 'PASS':
+          if not report['summary']['four_channel_complete']:
               raise SystemExit(1)
           PY
       - name: Upload channel status artifact
