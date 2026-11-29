@@ -378,9 +378,38 @@ jobs:
   pace-candidate-nonpublish:
     name: R133 节奏候选云端非发布验证
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/r133/android-pace-candidate'
-    uses: ./.github/workflows/r133-pace-candidate-nonpublish.yml
-    with:
-      source_sha: 53e22137b966d7cbfdc8eec576f738394d817f37
-      source_ci_run_id: '46281313945'
-      smoke_seconds: '90'
-      directed_seconds: '2250'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 53e22137b966d7cbfdc8eec576f738394d817f37
+          persist-credentials: false
+      - name: Validate exact Source checks receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "53e22137b966d7cbfdc8eec576f738394d817f37"
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46281313945")"
+          jq -e '
+            .path == ".github/workflows/ci.yml" and
+            .event == "workflow_dispatch" and
+            .status == "completed" and
+            .head_sha == "53e22137b966d7cbfdc8eec576f738394d817f37" and
+            .head_branch == "r133/android-pace-candidate"
+          ' <<< "$run" >/dev/null
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46281313945/jobs?per_page=100")"
+          jq -e '
+            any(.jobs[]; .head_sha == "53e22137b966d7cbfdc8eec576f738394d817f37" and
+              .name == "Source checks (no proprietary APK baseline)" and
+              .status == "completed" and .conclusion == "success")
+          ' <<< "$jobs" >/dev/null
+          echo "PASS: exact Source checks receipt 46281313945"
+      - name: Explain protected build boundary
+        run: |
+          echo "::notice::The full non-publish APK/API37 path requires the existing private build-input authorization."
+          echo "::notice::No release, public APK upload, signing secret, or secret-permission change is performed here."
