@@ -6,12 +6,14 @@ name: R133 Android cloud KVM API 37 smoke
       candidate_run_id:
         description: Successful Android candidate build run ID (empty means OS boot/ADB proof only)
         required: false
-        default: '46167812809'
         type: string
       expected_apk_sha256:
         description: Expected APK SHA-256 when candidate_run_id is supplied
         required: false
-        default: 32e5553f0562a8d4c9d6bdea3ead3fa1384faf2c9643bf452a1cdd8a9c579a91
+        type: string
+      expected_source_sha:
+        description: Exact Android source commit when candidate_run_id is supplied
+        required: false
         type: string
 permissions:
   actions: read
@@ -140,12 +142,17 @@ jobs:
         id: apk
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id || '46167812809' }}
-          EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_apk_sha256 || '32e5553f0562a8d4c9d6bdea3ead3fa1384faf2c9643bf452a1cdd8a9c579a91' }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          EXPECTED_SHA: ${{ inputs.expected_apk_sha256 }}
+          EXPECTED_SOURCE: ${{ inputs.expected_source_sha }}
         run: |
           set -euo pipefail
           mkdir -p smoke-evidence
           if [[ -z "$CANDIDATE_RUN_ID" ]]; then
+            if [[ -n "$EXPECTED_SHA" || -n "$EXPECTED_SOURCE" ]]; then
+              echo '::error::APK or source identity requires a candidate Run ID'
+              exit 1
+            fi
             echo 'available=false' >> "$GITHUB_OUTPUT"
             echo 'APK NOT RUN: no candidate_run_id supplied; this run proves OS boot/ADB only.' \
               | tee smoke-evidence/apk.txt
@@ -153,6 +160,7 @@ jobs:
           fi
           [[ "$CANDIDATE_RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_SOURCE" =~ ^[0-9a-f]{40}$ ]]
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID")"
           jq -e --arg path .github/workflows/candidate-unified.yml \
             '.path == $path and .conclusion == "success"' <<< "$run" >/dev/null
@@ -163,12 +171,14 @@ jobs:
             echo "candidate_run_id=$CANDIDATE_RUN_ID"
             echo "artifact_id=$artifact_id"
             echo "apk_sha256=$EXPECTED_SHA"
+            echo "source_sha=$EXPECTED_SOURCE"
           } | tee smoke-evidence/apk.txt
           {
             echo 'available=true'
             echo "apk_sha256=$EXPECTED_SHA"
             echo "artifact_id=$artifact_id"
             echo "candidate_run_id=$CANDIDATE_RUN_ID"
+            echo "source_sha=$EXPECTED_SOURCE"
           } >> "$GITHUB_OUTPUT"
 
       - name: Launch API 37, prove ADB, and download optional APK
@@ -178,6 +188,7 @@ jobs:
           EXPECTED_APK_SHA: ${{ steps.apk.outputs.apk_sha256 }}
           ARTIFACT_ID: ${{ steps.apk.outputs.artifact_id }}
           CANDIDATE_RUN_ID: ${{ steps.apk.outputs.candidate_run_id }}
+          EXPECTED_SOURCE: ${{ steps.apk.outputs.source_sha }}
         run: |
           set -euo pipefail
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
@@ -247,8 +258,9 @@ jobs:
           actual="$(sha256sum candidate/antimatter-dimensions.apk | cut -d' ' -f1)"
           [[ "$actual" == "$EXPECTED_APK_SHA" ]]
           python3 scripts/enforce_agp_only.py artifact --candidate-dir candidate
-          jq -e --arg sha "$actual" --argjson run "$CANDIDATE_RUN_ID" \
+          jq -e --arg sha "$actual" --arg source "$EXPECTED_SOURCE" --argjson run "$CANDIDATE_RUN_ID" \
             '.sha256 == $sha and .candidate_run_id == $run and
+             .source_sha == $source and
              .package == "net.oreki.antimatterdimensions" and .builder == "AGP"' \
             candidate/candidate-metadata.json >/dev/null
           cp candidate/candidate-metadata.json smoke-evidence/candidate-metadata.json
