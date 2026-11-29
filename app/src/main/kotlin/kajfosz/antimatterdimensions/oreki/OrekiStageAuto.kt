@@ -3047,14 +3047,19 @@ object OrekiStageAuto {
                             decisionAllows = decision.allow,
                             canBigCrunch = GameApi.canBigCrunch(),
                         )
+                    if (challengeCrunchDue) {
+                        if (settleCrunch("managed-challenge-goal")) {
+                            lastManagedCrunchAtMs = nowOwn
+                        }
+                        return
+                    }
                     if (lastManagedCrunchAtMs <= 0L) {
                         lastManagedCrunchAtMs = nowOwn
                         Log.i(TAG_AU4C, "managed crunch: baseline re-established (ownership fallback)")
-                    } else if (challengeCrunchDue ||
-                        (nowOwn - lastManagedCrunchAtMs >=
+                    } else if (nowOwn - lastManagedCrunchAtMs >=
                             windowOwnMs + MANAGED_CRUNCH_FALLBACK_GRACE_MS &&
                             GameApi.canBigCrunch() &&
-                            (!isPreBreakPhase() || decision.allow))
+                            (!isPreBreakPhase() || decision.allow)
                     ) {
                         if (settleCrunch("managed-ownership-fallback")) {
                             lastManagedCrunchAtMs = nowOwn
@@ -3208,7 +3213,7 @@ object OrekiStageAuto {
                 // 必须用成长窗口而不是 5 秒，否则 IP 增长被高频 crunch 压制。
                 // [R117-01-02c P0-3] 与 resume 同一口径：break 后必须用成长窗口，
                 // 否则 TIME/5s 会在 break 阶段把 maxAM 反复清零，单次坍缩 IP 只有 e68–e79。
-                val zeroInterval = if (inEternityLayer || GameApi.isBroken()) {
+                val zeroInterval = if (!ec5GoalReady && (inEternityLayer || GameApi.isBroken())) {
                     OrekiCrunchPolicy.eternityWaitSeconds()
                 } else {
                     POST_BREAK_RESUME_SECONDS
