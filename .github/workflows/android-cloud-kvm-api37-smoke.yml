@@ -93,7 +93,23 @@ jobs:
             find "$HOME" -path '*/cmdline-tools/*/bin/sdkmanager' -type f -print 2>/dev/null | head -20 || true
             exit 1
           fi
+          sdkmanager_bin="$(command -v sdkmanager)"
+          test -n "$sdkmanager_bin"
+          sdk_cmdline_bin="$(dirname "$sdkmanager_bin")"
+          {
+            echo "ANDROID_SDK_ROOT=$sdk_root"
+            echo "ANDROID_HOME=$sdk_root"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$sdk_cmdline_bin"
+            echo "$sdk_root/platform-tools"
+            echo "$sdk_root/emulator"
+          } >> "$GITHUB_PATH"
+          set +o pipefail
           yes | sdkmanager --licenses >/dev/null
+          license_status=("${PIPESTATUS[@]}")
+          set -o pipefail
+          [[ "${license_status[1]}" -eq 0 ]]
           sdkmanager --install \
             'platform-tools' \
             'emulator' \
