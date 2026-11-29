@@ -2646,6 +2646,11 @@ internal object GameApi {
         miss("az1.s", e); null
     }
 
+    /** 原版 passiveGen 升级，3.21 注册为 m22.m。 */
+    private val passiveIpUpgradeField by lazy { staticField(infUpgradesCls(), "m") }
+
+    fun passiveIpUpgrade(): Any? = passiveIpUpgradeField?.get(null)
+
     fun ipMultCost(u: Any?): Any? = call(mIpMultX(), u)
     fun ipMultCurrency(u: Any?): Any? = call(mIpMultY(), u)
     fun ipMultLevel(u: Any?): Long = (call(mIpMultI(), u) as? Long) ?: 0L

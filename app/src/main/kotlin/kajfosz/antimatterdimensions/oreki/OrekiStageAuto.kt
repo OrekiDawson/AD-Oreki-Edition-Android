@@ -1550,8 +1550,13 @@ object OrekiStageAuto {
             if (list == null) {
                 logIupDiag("upgrade-list-null")
             } else {
+                // 首次永恒前将 IP 投向维度和坍缩，避免被动 IP 与倍率升级互相放大。
+                val deferredUpgrade = if (eternitiesZero() &&
+                    GameApi.compareToDouble(GameApi.realitiesValue(), 0.0) == 0
+                ) GameApi.passiveIpUpgrade() else null
                 var sawUnbought = false
                 for (up in list) {
+                    if (up === deferredUpgrade) continue
                     if (GameApi.upgradeBought(up)) continue
                     sawUnbought = true
                     if (GameApi.upgradeBuy(up)) return true
