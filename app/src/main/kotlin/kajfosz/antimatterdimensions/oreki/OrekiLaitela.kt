@@ -243,14 +243,9 @@ object OrekiLaitela {
         false
     }
 
-    /** 已装备符文数（glyphs/i.h() = 原版 active 列表）。 */
-    @JvmStatic
-    fun activeGlyphCount(): Int = try {
-        val list = call(staticField(GLYPH_CLASS, "a"), "h", 0) as? java.util.List<*>
-        list?.size ?: 0
-    } catch (t: Throwable) {
-        0
-    }
+    /** 复用 IU25 原版条件读取的非同伴符文列表。 */
+    private fun activeNonCompanionGlyphCount(): Int? =
+        (call(staticField(GLYPH_CLASS, "a"), "t", 0) as? List<*>)?.size
 
     /** 原版「卸下全部」：glyphs/i 单例 X(Z,Continuation)，force=true。 */
     @JvmStatic
@@ -368,22 +363,15 @@ object OrekiLaitela {
             if (tier >= 8) {
                 val im = imaginaryMachines()
                 val cost = iu25Cost()
-                var glyphs = activeGlyphCount()
+                if (tryPurchaseIu25()) return true
+                var glyphs = activeNonCompanionGlyphCount() ?: run {
+                    setHold(false)
+                    return false
+                }
                 // DS6（膨胀研究 6）是 IU25 checkRequirement 的一条：直接读原版 c01.a[5].B()，
                 // 与 prestige/f.f() 首句同源；比 canReality() 更贴近 Web TimeStudy.reality.isBought
                 // （canReality 还要求本现实 maxEP ≥ 1e4000，会漏掉 DS6 已在位但 maxEP 未达的帧）。
                 val ds6Bought = GameApi.ds6Bought()
-                if (tryPurchaseIu25()) return true
-
-                // ② 符文条件是本 MOD 可主动改善的前置：>1 时调原版「卸下全部」（限频 30s）
-                if (ds6Bought && im >= cost && glyphs > 1 && now - unequipTriedAt > LOG_MIN_MS) {
-                    unequipTriedAt = now
-                    val ok = unequipAll()
-                    glyphs = activeGlyphCount()
-                    logLimited("IU25 blocked by glyphs=" + glyphs + " unequipAll=" + ok)
-                    return ok
-                }
-
                 // ③ run 在位：这是「为买 IU25 而进」的 run，只驻留 IU25_RUN_MAX_MS（防 tier→9）
                 if (isRunning()) {
                     if (iu25RunAt == 0L) iu25RunAt = now
@@ -401,6 +389,18 @@ object OrekiLaitela {
                     return false
                 }
                 iu25RunAt = 0L
+
+                var glyphsMoved = false
+                if (ds6Bought && im >= cost && glyphs > 1) {
+                    setHold(false)
+                    if (unequipTriedAt != 0L && now - unequipTriedAt < LOG_MIN_MS) return false
+                    unequipTriedAt = now
+                    val before = glyphs
+                    unequipAll()
+                    glyphs = activeNonCompanionGlyphCount() ?: return false
+                    glyphsMoved = glyphs < before
+                    if (glyphs > 1) return glyphsMoved
+                }
 
                 // ④ 四前置同时就位才进 run（Web R47-A 口径：ds6 && im>=cost；符文<=1 另判）
                 val ready = ds6Bought && im >= cost && glyphs <= 1
@@ -430,7 +430,7 @@ object OrekiLaitela {
                 if (ent > 0.9) {
                     setHold(false)
                     logLimited("IU25 残熵 " + ent + " 未清零，本帧不起 run（等现实重置）")
-                    return false
+                    return glyphsMoved
                 }
 
                 // 进 run 后复用原版事件回调，尽量在熵结算前完成购买。
@@ -450,7 +450,7 @@ object OrekiLaitela {
                     setHold(false)
                     logLimited("IU25 enterRun failed tier=" + tier)
                 }
-                return ok
+                return ok || glyphsMoved
             }
 
             // ---- tier < 8：drive tier ----
