@@ -38,6 +38,7 @@ public class OrekiEcPriorityTest {
     assertEquals(5, OrekiEcAutomation.ecRequiredCompletions(11, 5, true));
     assertEquals(5, OrekiEcAutomation.ecRequiredCompletions(12, 5, true));
     assertEquals(5, OrekiEcAutomation.ecRequiredCompletions(1, 5, false));
+    assertEquals(1000, OrekiEcAutomation.ecRequiredCompletions(1, 1000, true));
     // maxCompletions=0 时不得产生负数或凭空达成。
     assertEquals(0, OrekiEcAutomation.ecRequiredCompletions(1, 0, true));
   }

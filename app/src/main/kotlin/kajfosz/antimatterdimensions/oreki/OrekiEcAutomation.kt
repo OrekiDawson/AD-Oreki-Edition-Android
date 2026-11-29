@@ -334,7 +334,11 @@ object OrekiEcAutomation {
      */
     @JvmStatic
     fun ecRequiredCompletions(id: Int, maxCompletions: Int, afterFirstReality: Boolean): Int =
-        if (afterFirstReality && id in 1..8) minOf(1, maxCompletions) else maxCompletions
+        if (afterFirstReality && id in 1..8 && maxCompletions <= 5) {
+            minOf(1, maxCompletions)
+        } else {
+            maxCompletions
+        }
 
     /** 首次 Reality 之后为真；读不到 realities 时按未 Reality 处理（从严）。 */
     private fun afterFirstReality(): Boolean =
