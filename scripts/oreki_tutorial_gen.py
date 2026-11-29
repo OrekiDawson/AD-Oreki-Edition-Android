@@ -696,7 +696,8 @@ def validate_level2_smali_glossary(path: Path | None = None,
     return len(terms)
 
 
-def validate_level2(doc: dict, allow_draft: bool = False) -> None:
+def validate_level2(doc: dict, allow_draft: bool = False,
+                    glossary_path: Path | None = None) -> None:
     """二级断言：默认就必须过（fail closed）。检查「内容是不是真的写完了」。
 
     allow_draft=True（OREKI_TUTORIAL_ALLOW_DRAFT=1）时，draft 章整章跳过：
@@ -741,7 +742,7 @@ def validate_level2(doc: dict, allow_draft: bool = False) -> None:
                 problems.append(f"{cid}: 出现占位词 {word!r}")
     # 译名黑名单（词表 = Web 侧 教程术语表.md 第四节，本文件不另存词表）。
     # 并进 problems 而不是单独抛，是为了让一次构建把「没写完」和「译名错」一起报全。
-    terms = load_forbidden_terms()
+    terms = load_forbidden_terms(glossary_path)
     problems.extend(_glossary_problems(doc, terms, skip_draft=allow_draft))
     # 旁路文案（手写 smali 里的中文）**不受 draft 门控**：它和「草稿写完没」无关，
     # 任何构建都会进包，所以任何口径都该对。被 allow_draft 放行的只有 JSON 草稿章。
@@ -1267,7 +1268,8 @@ def _strict_from_env() -> bool:
 
 
 def generate(json_path: Path | None = None, out_path: Path | None = None,
-             strict: bool | None = None, write: bool = True) -> dict:
+             strict: bool | None = None, write: bool = True, *,
+             glossary_path: Path | None = None) -> dict:
     """生成 + 三层校验。返回统计信息；任何一步失败都抛 TutorialContentError。"""
     json_path = Path(os.environ.get("OREKI_TUTORIAL_JSON") or (json_path or DEFAULT_JSON))
     out_path = Path(os.environ.get("OREKI_TUTORIAL_OUT") or (out_path or DEFAULT_OUT))
@@ -1276,7 +1278,7 @@ def generate(json_path: Path | None = None, out_path: Path | None = None,
 
     doc = _read_json(json_path)
     validate_level1(doc)
-    validate_level2(doc, allow_draft=not strict)
+    validate_level2(doc, allow_draft=not strict, glossary_path=glossary_path)
 
     n = len(doc["chapters"])
     n_apx = len(doc.get("appendices") or [])
@@ -1532,6 +1534,7 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true", help="只校验，不写文件")
     ap.add_argument("--selftest", action="store_true", help="变异自测：证明断言会失败")
     ap.add_argument("--json", default=None, help="覆盖输入 JSON 路径")
+    ap.add_argument("--glossary", type=Path, help="指定同一 Web 工作树的教程术语表")
     ap.add_argument("--out", default=None, help="覆盖输出 assets 路径")
     args = ap.parse_args(argv)
 
@@ -1542,7 +1545,7 @@ def main(argv=None) -> int:
     try:
         stats = generate(Path(args.json) if args.json else None,
                          Path(args.out) if args.out else None,
-                         write=not args.check)
+                         write=not args.check, glossary_path=args.glossary)
     except TutorialContentError as e:
         print(f"!! 教程生成失败: {e}", file=sys.stderr)
         return 2
