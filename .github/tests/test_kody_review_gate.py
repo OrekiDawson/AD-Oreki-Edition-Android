@@ -95,9 +95,13 @@ class KodyReviewGateContractTests(unittest.TestCase):
 
     def test_existing_checks_are_converged_and_failures_have_safe_summary(self):
         self.assertIn('filter=all&per_page=100', TEXT)
-        self.assertIn('gh api --paginate --slurp', TEXT)
+        self.assertRegex(
+            TEXT,
+            r'gh api --paginate --slurp[^\n]*(?:\n[^\n]*){0,3}?'
+            r'commits/\$SHA/check-runs\?check_name=Kody%20Review%20Gate&filter=all&per_page=100',
+        )
         self.assertIn('[.[].check_runs[]] | length', TEXT)
-        self.assertIn('. [0].total_count'.replace(' ', ''), TEXT)
+        self.assertIn('.[0].total_count', TEXT)
         self.assertIn('unique_by(.id)', TEXT)
         self.assertIn('while read -r check_id', TEXT)
         self.assertIn("未取得官方 Kody 完整回执，或仍有未解决线程。", TEXT)
