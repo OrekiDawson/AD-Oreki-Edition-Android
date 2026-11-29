@@ -19,6 +19,7 @@ class AgpOnlyPolicyTests(unittest.TestCase):
             "verify-unified.yml": 1,
             "release-gate-unified.yml": 1,
             "release-unified.yml": 2,
+            "hosted-cloud-delivery-unified.yml": 1,
             "release-validate-unified.yml": 1,
         }
         for filename, count in files.items():
