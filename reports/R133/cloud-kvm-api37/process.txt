@@ -1,4 +1,4 @@
-pid=3144
-resumed=    topResumedActivity=ActivityRecord{196901692 u0 net.oreki.antimatterdimensions/kajfosz.antimatterdimensions.MainActivity t9}
-visible_window=    mBaseLayer=21000 mSubLayer=0    mToken=ActivityRecord{196901692 u0 net.oreki.antimatterdimensions/kajfosz.antimatterdimensions.MainActivity t9}
+pid=3010
+resumed=    topResumedActivity=ActivityRecord{221956679 u0 net.oreki.antimatterdimensions/kajfosz.antimatterdimensions.MainActivity t8}
+visible_window=    mBaseLayer=21000 mSubLayer=0    mToken=ActivityRecord{221956679 u0 net.oreki.antimatterdimensions/kajfosz.antimatterdimensions.MainActivity t8}
 foreground=top-resumed

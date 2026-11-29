@@ -8,4 +8,4 @@ ro.build.version.release=17
 ro.product.cpu.abi=x86_64
 ro.kernel.qemu=1
 qemu_avd=r133-cloud-api37
-uptime= 14:42:10 up 0 min,  0 users,  load average: 3.83, 0.90, 0.30
+uptime= 14:47:12 up 0 min,  0 users,  load average: 3.38, 0.79, 0.26

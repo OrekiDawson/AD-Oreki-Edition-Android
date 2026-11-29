@@ -1,5 +1,5 @@
 dev_kvm:
-crw-rw-rw- 1 root kvm 10, 232 Nov 29 14:40 /dev/kvm
+crw-rw-rw- 1 root kvm 10, 232 Nov 29 14:45 /dev/kvm
 kvm_ok=true
 kvm_module:
 kvm_intel             557056  0
