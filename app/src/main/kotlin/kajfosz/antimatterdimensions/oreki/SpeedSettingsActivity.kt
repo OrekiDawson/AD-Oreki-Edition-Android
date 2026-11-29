@@ -131,8 +131,8 @@ class SpeedSettingsActivity : Activity() {
         panel.addView(mode, lp(12))
         val dynamicListener = OrekiSpeedModeListener(mode, true)
         val manualListener = OrekiSpeedModeListener(mode, false)
-        val dynamic = button("动态（自动升档）", false, dynamicListener)
-        val manual = button("手动（固定）", false, manualListener)
+        val dynamic = button("阶段自动", false, dynamicListener)
+        val manual = button("手动固定", false, manualListener)
         fun refreshMode() {
             val actual = OrekiSpeed.isDynamic()
             dynamic.isSelected = actual
@@ -145,7 +145,7 @@ class SpeedSettingsActivity : Activity() {
         val speed = input(panel, "新倍率：", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
         speedField = speed
         // 十进制文本可直接编辑；避免极小倍率以科学计数法显示在数字键盘输入框。
-        speed.setText(java.math.BigDecimal.valueOf(OrekiSpeed.mult()).stripTrailingZeros().toPlainString())
+        speed.setText(java.math.BigDecimal.valueOf(OrekiSpeed.manualMultiplier()).stripTrailingZeros().toPlainString())
         note(panel, "点击预设只填入倍率，保存后才应用。")
         fun preset(value: Int): Button {
             val listener = SettingsClickListener(0, speed, this).apply { setPreset(value.toDouble()) }
@@ -154,7 +154,7 @@ class SpeedSettingsActivity : Activity() {
         pair(panel, preset(100), preset(1000))
         pair(panel, preset(10000), preset(100000))
         panel.addView(button("保存并应用", true, SettingsClickListener(1, speed, this)), lp(8))
-        panel.addView(button("恢复默认（×500）", false, SettingsClickListener(2, speed, this)), lp())
+        panel.addView(button("恢复阶段自动", false, SettingsClickListener(2, speed, this)), lp())
     }
 
     private fun addAutomation() {

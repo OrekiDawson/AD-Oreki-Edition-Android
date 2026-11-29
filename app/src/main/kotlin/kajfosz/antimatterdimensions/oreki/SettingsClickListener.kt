@@ -28,7 +28,6 @@ class SettingsClickListener @JvmOverloads constructor(
                 try {
                     val value = edit?.text?.toString()?.trim()?.toDouble()
                     if (value != null && OrekiSpeed.set(value)) {
-                        OrekiGamePace.markManualSpeedChoice()
                         toast("已保存：游戏速度 ×" + OrekiSpeed.format(value))
                         act.finish()
                         return
@@ -39,8 +38,8 @@ class SettingsClickListener @JvmOverloads constructor(
                 toast("输入无效：请输入 0.000001 ~ 100000 之间的数字")
             }
             2 -> {
-                OrekiGamePace.resetDefault(act)
-                toast("已恢复默认：游戏速度 ×500")
+                OrekiSpeed.setDynamic(true)
+                toast("已恢复阶段自动：×" + OrekiSpeed.format(OrekiSpeed.mult()))
                 act.finish()
             }
             3 -> toast("该入口默认关闭，原因见下方「阶段辅助」说明")

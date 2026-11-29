@@ -25,7 +25,8 @@ class SpeedBoundPolicyTests(unittest.TestCase):
     def test_mult_uses_single_kotlin_sanitizer(self):
         source = SPEED.read_text(encoding="utf-8")
         body = source.split("fun mult(): Double", 1)[1].split("private fun persistMultiplier", 1)[0]
-        self.assertIn("OrekiSpeedPolicy.sanitize(multiplier)", body)
+        self.assertIn("current.manualMultiplier", body)
+        self.assertIn("OrekiSpeedPolicy.sanitize(storedSpeed.toDouble())", source)
         self.assertNotIn("1.0E9d", body)
 
     def test_user_input_rejects_legacy_overlimit_values(self):
@@ -45,7 +46,6 @@ class SpeedBoundPolicyTests(unittest.TestCase):
         self.assertIn("const val POST_REALITY_SPEED: Double = 3000.0", source)
         self.assertNotIn("C9_SPEED", source)
         self.assertNotIn("normalChallengeCurrent == 9 ->", source)
-        self.assertIn("putBoolean(KEY_PACING_MANAGED, true)", source)
         self.assertIn("!hasInfinity -> DEFAULT_SPEED", source)
         self.assertIn("!broken -> POST_INFINITY_PRE_BREAK_SPEED", source)
         self.assertIn("else -> POST_BREAK_SPEED", source)
@@ -54,16 +54,17 @@ class SpeedBoundPolicyTests(unittest.TestCase):
         source = (
             ROOT / "app/src/main/kotlin/kajfosz/antimatterdimensions/oreki/OrekiGamePace.kt"
         ).read_text(encoding="utf-8")
-        self.assertIn("stored.toDouble() > MAX_SPEED", source)
-        self.assertIn("setSpeed(MAX_SPEED)", source)
         self.assertIn("value.isFinite() && value > 0f", source)
+        speed = SPEED.read_text(encoding="utf-8")
+        self.assertIn("stored[\"speed_dynamic\"] == 1", speed)
+        self.assertIn("val stageMode = if (preferences.contains(KEY_STAGE_MODE))", speed)
 
     def test_speed_ui_explains_current_bound_and_default(self):
         settings = SETTINGS.read_text(encoding="utf-8")
         speed_ui = SPEED_UI.read_text(encoding="utf-8")
-        self.assertIn("游戏速度 ×500", settings)
+        self.assertIn("已恢复阶段自动", settings)
         self.assertIn("0.000001 ~ 100000", settings)
-        self.assertIn("恢复默认（×500）", speed_ui)
+        self.assertIn("恢复阶段自动", speed_ui)
         self.assertIn("取值范围 0.000001 ~ 100000", speed_ui)
         self.assertIn("首次无限后至 Break 前 ×1800", speed_ui)
         self.assertNotIn("体验目标", speed_ui)
@@ -103,7 +104,7 @@ class SpeedBoundPolicyTests(unittest.TestCase):
     def test_source_default_matches_kotlin_source_of_truth(self):
         source = SPEED.read_text(encoding="utf-8")
         self.assertIn("OrekiGamePace.defaultSpeed()", source)
-        self.assertIn("private var multiplier = defaultSpeed", source)
+        self.assertIn("settings = SpeedSettings(true, defaultSpeed)", source)
 
 
 if __name__ == "__main__":

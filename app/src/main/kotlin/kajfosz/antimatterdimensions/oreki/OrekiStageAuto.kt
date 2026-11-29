@@ -308,12 +308,6 @@ object OrekiStageAuto {
             managedConfigTickId = 0L
             managedCrunchTarget = null
 
-            try {
-                OrekiGamePace.syncProgressionSpeed()
-            } catch (_: Throwable) {
-                // 速度阶段校正是节奏辅助；异常不得阻断主自动化与游戏 tick。
-            }
-
             // [R99 §12] 双调度器 tick 强制 GUI 同步。
             // 必须在所有早退之前：即使本拍没有成功动作、或处于首次无限前的早返回分支，
             // 也照样完成一次状态一致性检查（规则明确禁止「无动作就跳过刷新路径」）。

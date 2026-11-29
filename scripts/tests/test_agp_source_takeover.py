@@ -147,16 +147,12 @@ class AgpSourceTakeoverTest(unittest.TestCase):
                 "SettingsClickListener.java"
             ).exists()
         )
-        self.assertIn("Math.round(log * 100.0)", speed)
         self.assertIn("if (frame < 3.0) 3L else frame.toLong()", speed)
         self.assertIn("if (context == null) return\n        loaded = true", speed)
         self.assertIn("val player = Player.a ?: return", speed)
         self.assertIn("} catch (_: Exception) {", speed)
-        self.assertIn(
-            "if (stagnant < 4000L || now - lastAdjust < 5000L) return",
-            speed,
-        )
-        self.assertIn("OrekiGamePace.markManualSpeedChoice()", settings)
+        self.assertIn("updateSettings(SpeedSettings(false, value))", speed)
+        self.assertIn("OrekiSpeed.set(value)", settings)
         self.assertIn("-keep class yn4 { mi2 j; }", rules)
         self.assertIn("-keep class mi2 { java.lang.String a(); }", rules)
         self.assertIn("-keep class rq4 { java.lang.String a(); }", rules)

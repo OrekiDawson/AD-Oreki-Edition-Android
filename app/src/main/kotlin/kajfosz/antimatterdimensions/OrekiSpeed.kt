@@ -1,7 +1,6 @@
 package kajfosz.antimatterdimensions
 
 import android.content.Context
-import android.os.SystemClock
 import kajfosz.antimatterdimensions.celestials.pelle.c
 import kajfosz.antimatterdimensions.oreki.OrekiAchAudit
 import kajfosz.antimatterdimensions.oreki.OrekiAutomationScheduler
@@ -10,60 +9,22 @@ import kajfosz.antimatterdimensions.oreki.OrekiSpeedPolicy
 import kajfosz.antimatterdimensions.oreki.StageAssist
 import kajfosz.antimatterdimensions.player.Player
 
-/** 游戏速度倍率、动态升档、记录归一化与相关 UI 格式化。 */
+/** 游戏速度倍率、记录归一化与相关 UI 格式化。 */
 object OrekiSpeed {
     private var context: Context? = null
-    private var lastAdjust = 0L
-    private var lastSample = 0L
     private var loaded = false
-    private var ramps = 0
     private var recordsNormalized = false
-    private var signal: String? = null
-    private var stagnant = 0L
     private val defaultSpeed = OrekiGamePace.defaultSpeed()
-    private var multiplier = defaultSpeed
-    private const val MAX_MULTIPLIER = 100000.0
-    private var dynamic = true
+    private const val KEY_MANUAL_SPEED = "speed_multiplier"
+    private const val KEY_STAGE_MODE = "speed_pacing_managed"
+    private data class SpeedSettings(val stageMode: Boolean, val manualMultiplier: Double)
+    @Volatile private var settings = SpeedSettings(true, defaultSpeed)
 
     @JvmStatic
     fun apply(delta: Double): Double {
         StageAssist.onTick()
         OrekiAchAudit.tick()
-        autotune()
         return delta * mult()
-    }
-
-    private fun autotune() {
-        if (!dynamic) return
-        val now = SystemClock.elapsedRealtime()
-        var elapsed = now - lastSample
-        if (elapsed < 1000L) return
-        lastSample = now
-        if (elapsed > 2000L) elapsed = 2000L
-
-        val currentSignal = signal() ?: return
-        val previousSignal = signal
-        if (previousSignal == null || currentSignal == previousSignal) {
-            signal = currentSignal
-            stagnant = 0L
-            return
-        }
-
-        stagnant += elapsed
-        if (stagnant < 4000L || now - lastAdjust < 5000L) return
-
-        var current = multiplier
-        if (current.isNaN() || current <= 0.0) current = defaultSpeed
-        if (current >= MAX_MULTIPLIER) return
-
-        val next = minOf(current * 2.0, MAX_MULTIPLIER)
-        if (next > current) {
-            multiplier = next
-            persistMultiplier(next)
-            lastAdjust = SystemClock.elapsedRealtime()
-            stagnant = 0L
-            ramps++
-        }
     }
 
     @JvmStatic
@@ -90,24 +51,28 @@ object OrekiSpeed {
         if (context == null) return
         loaded = true
         this.context = context
-        OrekiGamePace.applyDefaultIfUnset(context)
         StageAssist.init(context)
         OrekiAutomationScheduler.init(context)
         try {
             val preferences = context.getSharedPreferences("oreki_prefs", 0)
-            multiplier = preferences.getFloat(
-                "speed_multiplier",
-                OrekiGamePace.defaultSpeed().toFloat(),
-            ).toDouble()
+            val stored = preferences.all
+            val storedSpeed = stored[KEY_MANUAL_SPEED] as? Float ?: Float.NaN
+            val stageMode = if (preferences.contains(KEY_STAGE_MODE)) {
+                stored[KEY_STAGE_MODE] as? Boolean ?: true
+            } else {
+                !OrekiGamePace.isValidStoredSpeed(storedSpeed) || stored["speed_dynamic"] == 1
+            }
+            settings = SpeedSettings(stageMode, OrekiSpeedPolicy.sanitize(storedSpeed.toDouble()))
             recordsNormalized = preferences.getInt("records_norm", 0) == 1
-            dynamic = preferences.getInt("speed_dynamic", 1) != 0
         } catch (_: Exception) {
             // 配置读取失败时保留已初始化的安全默认值。
         }
     }
 
     @JvmStatic
-    fun isDynamic(): Boolean = dynamic
+    fun isDynamic(): Boolean = settings.stageMode
+
+    fun manualMultiplier(): Double = settings.manualMultiplier
 
     @JvmStatic
     fun migrateBest(record: Any?) {
@@ -130,7 +95,7 @@ object OrekiSpeed {
 
     @JvmStatic
     fun modeLabel(): String =
-        (if (dynamic) "自动（当前 " else "手动（") + format(mult()) + "×）"
+        if (isDynamic()) "阶段自动" else "手动固定"
 
     @JvmStatic
     fun mul(left: Double, right: Double): Double {
@@ -139,13 +104,13 @@ object OrekiSpeed {
     }
 
     @JvmStatic
-    fun mult(): Double = OrekiSpeedPolicy.sanitize(multiplier)
-
-    private fun persistMultiplier(value: Double) {
-        context?.getSharedPreferences("oreki_prefs", 0)
-            ?.edit()
-            ?.putFloat("speed_multiplier", value.toFloat())
-            ?.apply()
+    fun mult(): Double {
+        val current = settings
+        return if (current.stageMode) {
+            OrekiGamePace.currentStageSpeed() ?: defaultSpeed
+        } else {
+            current.manualMultiplier
+        }
     }
 
     private fun persistRecordsNormalized() {
@@ -160,64 +125,31 @@ object OrekiSpeed {
     }
 
     @JvmStatic
-    fun rampCount(): Int = ramps
+    fun rampCount(): Int = 0
 
     @JvmStatic
     fun set(value: Double): Boolean {
         if (!OrekiSpeedPolicy.isValidInput(value)) return false
-        multiplier = value
-        val context = context ?: return true
-        try {
-            context.getSharedPreferences("oreki_prefs", 0)
-                .edit()
-                .putFloat("speed_multiplier", value.toFloat())
-                .apply()
-        } catch (_: Exception) {
-            // 与原实现一致：内存值已生效，持久化异常不撤销本次设置。
-        }
+        updateSettings(SpeedSettings(false, value))
         return true
     }
 
     @JvmStatic
     fun setDynamic(enabled: Boolean): Boolean {
-        dynamic = enabled
-        if (!enabled) {
-            stagnant = 0L
-            signal = null
-        }
-        val context = context ?: return true
-        try {
-            context.getSharedPreferences("oreki_prefs", 0)
-                .edit()
-                .putInt("speed_dynamic", if (enabled) 1 else 0)
-                .apply()
-        } catch (_: Exception) {
-            // 内存值已生效。
-        }
+        updateSettings(settings.copy(stageMode = enabled))
         return true
     }
 
-    private fun sigOf(value: BigDouble?): Long {
-        if (value == null) return 0L
-        val log = value.log10()
-        return if (log.isNaN()) 0L else Math.round(log * 100.0)
-    }
-
-    private fun signal(): String? {
-        val player = Player.a ?: return null
-        return try {
-            sigOf(player.b()).toString() + "|" +
-                sigOf(player.C()) + "|" +
-                sigOf(player.D()) + "|" +
-                sigOf(player.E()) + "|" +
-                sigOf(player.x()) + "|" +
-                sigOf(player.P()) + "|" +
-                sigOf(player.R().j().h()) + "|" +
-                player.u().toLong() + "|" +
-                player.A() + "|" +
-                if (player.m()) 1 else 0
+    private fun updateSettings(next: SpeedSettings) {
+        settings = next
+        try {
+            context?.getSharedPreferences("oreki_prefs", 0)
+                ?.edit()
+                ?.putBoolean(KEY_STAGE_MODE, next.stageMode)
+                ?.putFloat(KEY_MANUAL_SPEED, next.manualMultiplier.toFloat())
+                ?.apply()
         } catch (_: Exception) {
-            null
+            // 内存值已生效。
         }
     }
 

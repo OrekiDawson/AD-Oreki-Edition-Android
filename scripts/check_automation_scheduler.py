@@ -53,8 +53,6 @@ STAGE = KT_DIR / "OrekiStageAuto.kt"
 LISTENER = (ROOT / "app" / "src" / "main" / "kotlin" / "kajfosz"
             / "antimatterdimensions" / "oreki" / "OrekiAutomationUiListener.kt")
 TT_REWARD_POLICY = KT_DIR / "OrekiTimeTheoremRewardPolicy.kt"
-SETTINGS_CLICK = (ROOT / "scripts" / "payload" / "smali" / "kajfosz"
-                  / "antimatterdimensions" / "oreki" / "SettingsClickListener.smali")
 
 checks = 0
 fails: list[str] = []
@@ -643,16 +641,12 @@ check("C9 挑战读取失败时仍 fail-closed 让路",
 check("C9 让路发生在调度开帧与 GUI 同步之后",
       _c9_start > stage.find("OrekiAutomationScheduler.beginFrame()")
       and _c9_start > stage.find("GameApi.retryPendingGuiSync()"))
-_settings_click = read_retired_smali(SETTINGS_CLICK)
-if _settings_click:
-    check("速度设置仅在成功保存后退出阶段速度管理",
-          _settings_click.find("if-eqz v4, :invalid")
-          < _settings_click.find("OrekiGamePace;->markManualSpeedChoice()V"))
-else:
-    SMALI_SKIPS.append("速度设置保存顺序断言（SettingsClickListener.smali 已退役，未执行）")
-check("阶段速度接管关闭旧动态升档",
-      "setManagedSpeed(target)" in read(KT_DIR / "OrekiGamePace.kt")
-      and 'getMethod("setDynamic", Boolean::class.javaPrimitiveType)' in read(KT_DIR / "OrekiGamePace.kt"))
+_speed = read(KT_DIR.parent / "OrekiSpeed.kt")
+check("有效的手动倍率与手动模式一并保存",
+      "if (!OrekiSpeedPolicy.isValidInput(value)) return false" in _speed
+      and "updateSettings(SpeedSettings(false, value))" in _speed)
+check("阶段自动从真实游戏进度直接读取倍率",
+      "OrekiGamePace.currentStageSpeed()" in _speed and "autotune()" not in _speed)
 check("C9 只临时暂停并在挑战结束后恢复大坍缩自动器",
       "private fun holdCrunchOwnershipForC9()" in stage
       and "private fun restoreCrunchOwnershipAfterC9()" in stage
