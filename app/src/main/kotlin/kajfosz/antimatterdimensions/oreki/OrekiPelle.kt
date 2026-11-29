@@ -320,11 +320,10 @@ object OrekiPelle {
             // ① 重置购买器：末日态原版会把 bigCrunch 置 AMOUNT 模式，开着会反复清零反物质，
             //    破坏「单调增长」；永恒会清时间研究。每拍校正一次（只改原版 isActive）。
             if (stopDoomedResets()) acted = true
-            // ② 全部最大：末日阶段反物质与遗迹碎片的唯一来源
-            if (GameApi.maxAllDimensions() > 0) acted = true
-            // ③ 维度提升 / 星系：原版按钮入口，内部按原版需求复判（买不起是 no-op，不发货币）
-            if (GameApi.requestDimensionBoost()) acted = true
+            // 星系和维度提升可能清空维度。先重置，再购买下一段生产所需的维度。
             if (GameApi.requestGalaxy()) acted = true
+            if (GameApi.requestDimensionBoost()) acted = true
+            if (GameApi.maxAllDimensions() > 0) acted = true
             // ④ 佩勒升级：keepAutobuyers（th3.h，id2，5e6 碎片）优先，避免碎片被别的单次项花掉
             if (buyUpgrades()) acted = true
             // ⑤ 拉满大坍缩间隔所需的真实 IP（末日态只能靠自己按大坍缩）
