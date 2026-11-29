@@ -1498,20 +1498,9 @@ object OrekiStageAuto {
     }
 
     /**
-     * [R130] 当前是否真的买得起一次可重复的 ipMult。
-     *
-     * 只做「成本 ≤ 余额」的纯算术，不扣费、不写等级；用于决定本拍紧迫名额该给
-     * `infinityUpgrades` 还是 `idBuy`（见 [resolveUrgentTask]）。读不到任何一项时
-     * 一律返回 false，宁可让名额给 ID，也不让一个注定 noop 的任务白占节拍。
+     * 用原版购买资格决定本拍紧迫名额该给 `infinityUpgrades` 还是 `idBuy`。
      */
-    private fun canBuyInfinityUpgradeNow(): Boolean = try {
-        val ipMult = GameApi.ipMultUpgrade() ?: return false
-        val cost = GameApi.ipMultCost(ipMult) ?: return false
-        val ip = GameApi.currencyValue(GameApi.ipCurrency()) ?: return false
-        (GameApi.compareBigDoubles(ip, cost) ?: -1) >= 0
-    } catch (_: Throwable) {
-        false
-    }
+    private fun canBuyInfinityUpgradeNow(): Boolean = GameApi.canBuyIpMult(GameApi.ipMultUpgrade())
 
     @JvmStatic
     fun buyInfinityUpgrades(): Boolean {
@@ -1592,6 +1581,7 @@ object OrekiStageAuto {
             Log.i(TAG_IPM_LV, "fail ipmult-obj-null")
             return false
         }
+        if (!GameApi.canBuyIpMult(ipMult)) return false
         val cost = GameApi.ipMultCost(ipMult)
         if (cost == null) {
             Log.i(TAG_IPM_LV, "fail ipmult-cost-null")

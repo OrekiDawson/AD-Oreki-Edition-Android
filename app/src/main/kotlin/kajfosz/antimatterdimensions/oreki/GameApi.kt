@@ -2667,15 +2667,13 @@ internal object GameApi {
         }
         return mUpB
     }
-    private var mUpZ: Method? = null
-    private var mUpZResolved: Boolean = false
-    private fun mUpZ(): Method? {
-        if (!mUpZResolved) {
-            mUpZResolved = true
-            mUpZ = method(upgradeBaseCls(), "z", 0, "Upgrade.z()=canAfford")
-        }
-        return mUpZ
+    private val ipMultPurchaseGate by lazy {
+        method(ipMultCls(), "a", 1, "Upgrade.a(Z)=canPurchase",
+            paramTypeNames = listOf("boolean"))
     }
+
+    fun canBuyIpMult(upgrade: Any?): Boolean = call(ipMultPurchaseGate, upgrade, false) == true
+
     private var mUpD: Method? = null
     private var mUpDResolved: Boolean = false
     private fun mUpD(): Method? {
