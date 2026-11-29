@@ -1,0 +1,19 @@
+{
+  "source_repository": "OrekiDawson/AD-Oreki-Edition-Android",
+  "web_ref": "07a8178247a13c5a6e45db02f5687821eed1fde0",
+  "source_sha": "bf53e4bcfd2431d7a3b894fcef19251fb900b6db",
+  "candidate_run_id": 46167812809,
+  "apk_file": "antimatter-dimensions.apk",
+  "sha256": "32e5553f0562a8d4c9d6bdea3ead3fa1384faf2c9643bf452a1cdd8a9c579a91",
+  "apk_bytes": 81771919,
+  "package": "net.oreki.antimatterdimensions",
+  "versionName": "3.21.0",
+  "versionCode": "30210003",
+  "certificate_sha256": "95960bce0d8806124d72755d827fcd9216919cac29147635767a967360ed3197",
+  "builder": "AGP",
+  "agp_version": "9.5.2",
+  "build_task": ":app:assembleRelease",
+  "game_jar_sha256": "7ea7997cb7fd46e3836627a5a82ba1003ded220da70a7b2f69a1d0e9451eab32",
+  "game_jar_source_sha256": "5f0fcf39acaced6b6c29d48469f8510d89c20f25ad411eb14958ba8ae517faf8",
+  "build_bundle_sha256": "8ab2c4c0b5f6db9fcdb6e0dc6486cf22013f5d46414276f926471bdafbf3c45a"
+}

@@ -1,0 +1,7 @@
+Starting: Intent { cmp=net.oreki.antimatterdimensions/kajfosz.antimatterdimensions.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: net.oreki.antimatterdimensions/kajfosz.antimatterdimensions.MainActivity
+TotalTime: 4522
+WaitTime: 4566
+Complete

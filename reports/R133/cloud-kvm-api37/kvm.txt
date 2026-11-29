@@ -1,0 +1,10 @@
+dev_kvm:
+crw-rw-rw- 1 root kvm 10, 232 Nov 29 14:40 /dev/kvm
+kvm_ok=true
+kvm_module:
+kvm_intel             557056  0
+kvm                  1536000  1 kvm_intel
+cpu_flags:
+ vmx 
+groups:
+uid=1001(runner) gid=1001(runner) groups=1001(runner),4(adm),100(users),112(docker),999(systemd-journal)

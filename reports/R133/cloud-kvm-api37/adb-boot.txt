@@ -1,0 +1,11 @@
+adb_devices:
+List of devices attached
+emulator-5554          device product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 device:emu64xa transport_id:1
+
+boot_completed=1
+ro.build.version.sdk=37
+ro.build.version.release=17
+ro.product.cpu.abi=x86_64
+ro.kernel.qemu=1
+qemu_avd=r133-cloud-api37
+uptime= 14:42:10 up 0 min,  0 users,  load average: 3.83, 0.90, 0.30

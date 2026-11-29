@@ -1,0 +1,7 @@
+Available Android Virtual Devices:
+    Name: r133-cloud-api37
+  Device: pixel_7_pro (Google)
+    Path: /home/runner/work/_temp/avd/r133-cloud-api37.avd
+  Target: Google APIs (Google Inc.)
+          Based on: Android API 37.0 Tag/ABI: google_apis/x86_64
+  Sdcard: 512 MB

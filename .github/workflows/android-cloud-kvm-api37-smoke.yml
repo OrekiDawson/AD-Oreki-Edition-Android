@@ -13,10 +13,6 @@ name: R133 Android cloud KVM API 37 smoke
         required: false
         default: 32e5553f0562a8d4c9d6bdea3ead3fa1384faf2c9643bf452a1cdd8a9c579a91
         type: string
-  push:
-    branches:
-      - r133/android-cloud-kvm-api37
-
 permissions:
   actions: read
   contents: read

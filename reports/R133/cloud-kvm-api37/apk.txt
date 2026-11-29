@@ -1,0 +1,4 @@
+available=true
+candidate_run_id=46167812809
+artifact_id=15273145247
+apk_sha256=32e5553f0562a8d4c9d6bdea3ead3fa1384faf2c9643bf452a1cdd8a9c579a91
