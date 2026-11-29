@@ -6,7 +6,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/r133-pace-candidate-nonpublish.yml"
-SOURCE = "697435f2baaf8dc9507d0e17f6ca8e82e5b206f8"
+SOURCE = "53e22137b966d7cbfdc8eec576f738394d817f37"
 
 
 class PaceCandidateWorkflowTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
 
     def test_trigger_is_manual_and_branch_scoped(self):
         triggers = self.workflow.get(True, self.workflow.get("on", {}))
-        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        self.assertEqual(set(triggers), {"workflow_call", "workflow_dispatch"})
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         self.assertIn("refs/heads/r133/android-pace-candidate", self.text)
         self.assertIn(SOURCE, self.text)
@@ -33,6 +33,9 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
         self.assertIn('.head_sha == $sha', self.text)
         self.assertIn('.head_branch == $branch', self.text)
         self.assertIn('[[ "$SOURCE_SHA" == "$EXPECTED_SOURCE_SHA" ]]', self.text)
+        self.assertIn('EXPECTED_SOURCE_CI_RUN_ID: "46281313945"', self.text)
+        self.assertIn('[[ "$SOURCE_CI_RUN_ID" == "$EXPECTED_SOURCE_CI_RUN_ID" ]]', self.text)
+        self.assertNotIn("697435f2baaf8dc9507d0e17f6ca8e82e5b206f8", self.text)
 
     def test_build_is_explicitly_unsigned_and_not_delivery_eligible(self):
         self.assertIn("environment: android-candidate", self.text)

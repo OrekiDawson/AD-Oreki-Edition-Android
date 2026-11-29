@@ -375,3 +375,12 @@ jobs:
       - name: Require AGP parity evidence
         if: steps.full_game_inputs.outputs.available == 'true'
         run: test -s agp-parity.json || { echo '::error::缺少 agp-parity.json（AGP DEX parity 未产出）'; exit 1; }
+  pace-candidate-nonpublish:
+    name: R133 节奏候选云端非发布验证
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/r133/android-pace-candidate'
+    uses: ./.github/workflows/r133-pace-candidate-nonpublish.yml
+    with:
+      source_sha: 53e22137b966d7cbfdc8eec576f738394d817f37
+      source_ci_run_id: '46281313945'
+      smoke_seconds: '90'
+      directed_seconds: '2250'
