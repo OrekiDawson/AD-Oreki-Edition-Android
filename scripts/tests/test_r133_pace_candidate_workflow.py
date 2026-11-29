@@ -1,5 +1,7 @@
 """R133 pace candidate hosted non-publish workflow contract."""
+import json
 from pathlib import Path
+import subprocess
 import unittest
 
 import yaml
@@ -94,10 +96,50 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
             ".type == \"required_reviewers\"",
             ".deployment_branch_policy.custom_branch_policies == true",
             "deployment-branch-policies",
-            "select(.type == \"branch\" and .name == $branch)",
+            "(.branch_policies | type == \"array\")",
+            "(.branch_policies | length == 1)",
+            "(.branch_policies[0].type == \"branch\")",
+            "(.branch_policies[0].name == $branch)",
         ):
             with self.subTest(value=value):
                 self.assertIn(value, self.text)
+
+    def _branch_policy_jq(self):
+        steps = self.workflow["jobs"]["build"]["steps"]
+        step = next(step for step in steps
+                    if step["name"] == "Require dedicated protected candidate environment")
+        script = step["run"]
+        marker = 'jq -e --arg branch "$PACE_BRANCH" \''
+        start = script.index(marker) + len(marker)
+        end = script.index("' <<< \"$branches\"", start)
+        return script[start:end]
+
+    def _branch_policy_matches(self, branch_policies):
+        result = subprocess.run(
+            ["jq", "-e", "--arg", "branch", "r133/android-pace-candidate",
+             self._branch_policy_jq()],
+            input=json.dumps({"branch_policies": branch_policies}),
+            text=True,
+            capture_output=True,
+        )
+        return result.returncode == 0
+
+    def test_branch_policy_requires_entire_list_to_be_exact(self):
+        target = {"id": 1, "name": "r133/android-pace-candidate", "type": "branch"}
+        self.assertTrue(self._branch_policy_matches([target]))
+        self.assertFalse(self._branch_policy_matches([
+            target,
+            {"id": 2, "name": "main", "type": "branch"},
+        ]))
+        self.assertFalse(self._branch_policy_matches([
+            target,
+            {"id": 3, "name": "r133/android-pace-candidate", "type": "tag"},
+        ]))
+        self.assertFalse(self._branch_policy_matches([
+            {"id": 3, "name": "r133/android-pace-candidate", "type": "tag"},
+        ]))
+        self.assertFalse(self._branch_policy_matches([target, target]))
+        self.assertFalse(self._branch_policy_matches([]))
 
     def test_private_inputs_are_pinned_and_extracted_safely(self):
         for value in (

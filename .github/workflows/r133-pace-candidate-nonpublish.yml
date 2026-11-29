@@ -155,7 +155,10 @@ jobs:
             exit 1
           fi
           jq -e --arg branch "$PACE_BRANCH" '
-            [.branch_policies[] | select(.type == "branch" and .name == $branch)] | length == 1
+            (.branch_policies | type == "array") and
+            (.branch_policies | length == 1) and
+            (.branch_policies[0].type == "branch") and
+            (.branch_policies[0].name == $branch)
           ' <<< "$branches" >/dev/null
           echo "PASS: dedicated candidate environment has approval and only the pace branch"
       - name: Check out dispatching candidate orchestration
