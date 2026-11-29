@@ -2849,10 +2849,9 @@ object OrekiStageAuto {
 
             // [R121-01 P1] EC 完成后 Break 会由原版重置。此时若投影 IP 已远高于
             // 恢复 Break 所需的 32767 IP，却继续等待完整 600 秒成长窗口，会把
-            // 每个 EC 切换拉长到约 9 分钟。仅在首现实前、挑战外、不能永恒且
-            // 原版允许坍缩时提前结算一次真实大坍缩；不写 IP、不跳过 Break 购买。
-            val firstRealityCmp = GameApi.compareToDouble(GameApi.realitiesValue(), 0.0)
-            val firstReality = firstRealityCmp != null && firstRealityCmp == 0
+            // 每个 EC 切换拉长到约 9 分钟。现实重置同样会清空 Break。
+            // 挑战外、不能永恒且原版允许坍缩时提前结算，随后仍走原版 Break 购买。
+            val afterReality = (GameApi.compareToDouble(GameApi.realitiesValue(), 0.0) ?: 0) > 0
             val breakRecoveryNowMs = android.os.SystemClock.elapsedRealtime()
             if (managedConfigTickId > 0L &&
                 managedConfigTickId != lastBreakRecoverySettleTickId &&
@@ -2861,7 +2860,7 @@ object OrekiStageAuto {
                     BREAK_RECOVERY_SETTLE_MIN_INTERVAL_MS) &&
                 !takeoverBlockedByPolicy &&
                 OrekiCrunchPolicy.shouldSettleBreakRecovery(
-                    firstReality = firstReality && hasReachedEternityLayer(),
+                    hasReachedEternityOrReality = afterReality || hasReachedEternityLayer(),
                     broken = GameApi.isBroken(),
                     inChallenge = GameApi.inAnyChallenge(),
                     canBigCrunch = GameApi.canBigCrunch(),

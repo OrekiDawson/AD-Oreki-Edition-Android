@@ -112,7 +112,7 @@ object OrekiCrunchPolicy {
     fun eternityWaitSeconds(): Double = eternityGrowSeconds
 
     /**
-     * [R121-01 P1] 首现实前，挑战完成已把 Break 丢失但当前坍缩投影已远超恢复
+     * 挑战完成或现实重置使 Break 丢失，但当前坍缩投影已远超恢复
      * Break 所需的 32767 IP 时，不应继续空等完整的永恒成长窗口。
      *
      * 实际运行证据：EC3 完成后投影 `ipGainLog=16.31`，仍等待固定 600 秒窗口，
@@ -123,14 +123,14 @@ object OrekiCrunchPolicy {
 
     @JvmStatic
     fun shouldSettleBreakRecovery(
-        firstReality: Boolean,
+        hasReachedEternityOrReality: Boolean,
         broken: Boolean,
         inChallenge: Boolean,
         canBigCrunch: Boolean,
         canEternity: Boolean,
         gainedIpLog10: Double?,
     ): Boolean =
-        firstReality &&
+        hasReachedEternityOrReality &&
             !broken &&
             !inChallenge &&
             canBigCrunch &&

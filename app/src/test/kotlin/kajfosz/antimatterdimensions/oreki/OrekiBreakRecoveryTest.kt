@@ -4,17 +4,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** [R121-01] 首现实前 EC 切换的 Break 恢复目标判据。 */
+/** EC 切换与现实重置后的 Break 恢复目标判据。 */
 class OrekiBreakRecoveryTest {
     private fun settle(
-        firstReality: Boolean = true,
+        hasReachedEternityOrReality: Boolean = true,
         broken: Boolean = false,
         inChallenge: Boolean = false,
         canBigCrunch: Boolean = true,
         canEternity: Boolean = false,
         gain: Double? = 16.31,
     ): Boolean = OrekiCrunchPolicy.shouldSettleBreakRecovery(
-        firstReality = firstReality,
+        hasReachedEternityOrReality = hasReachedEternityOrReality,
         broken = broken,
         inChallenge = inChallenge,
         canBigCrunch = canBigCrunch,
@@ -34,8 +34,8 @@ class OrekiBreakRecoveryTest {
     }
 
     @Test
-    fun blockersAndNonFirstRealityDoNotSettle() {
-        assertFalse(settle(firstReality = false))
+    fun blockersAndEarlyGameDoNotSettle() {
+        assertFalse(settle(hasReachedEternityOrReality = false))
         assertFalse(settle(broken = true))
         assertFalse(settle(inChallenge = true))
         assertFalse(settle(canBigCrunch = false))
