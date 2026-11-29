@@ -141,8 +141,19 @@ jobs:
           # The API has no atomic upsert. Re-read immediately before writing,
           # then converge every existing run so stale success/failure snapshots
           # cannot remain attached to the same required HEAD.
-          existing="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=Kody%20Review%20Gate&per_page=100" \
-            --jq '[.check_runs[] | select(.app.slug == "github-actions" and .name == "Kody Review Gate")] | .[].id')"
+          checks="$(gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=Kody%20Review%20Gate&filter=all&per_page=100")"
+          if ! jq -e '
+            ([.[].check_runs[]] | length) == .[0].total_count
+          ' <<< "$checks" >/dev/null; then
+            echo "::error::同名 Gate Check 分页不完整，拒绝收敛残缺结果"
+            exit 1
+          fi
+          existing="$(jq -r '
+            [.[].check_runs[] |
+              select(.app.slug == "github-actions" and .name == "Kody Review Gate")] |
+            unique_by(.id) | .[].id
+          ' <<< "$checks")"
           if [[ -n "$existing" ]]; then
             while read -r check_id; do
               [[ -n "$check_id" ]] || continue

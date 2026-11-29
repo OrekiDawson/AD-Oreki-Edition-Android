@@ -94,7 +94,11 @@ class KodyReviewGateContractTests(unittest.TestCase):
         self.assertNotIn("::error::核验期间 PR HEAD 已变化", TEXT)
 
     def test_existing_checks_are_converged_and_failures_have_safe_summary(self):
-        self.assertIn('| .[].id', TEXT)
+        self.assertIn('filter=all&per_page=100', TEXT)
+        self.assertIn('gh api --paginate --slurp', TEXT)
+        self.assertIn('[.[].check_runs[]] | length', TEXT)
+        self.assertIn('. [0].total_count'.replace(' ', ''), TEXT)
+        self.assertIn('unique_by(.id)', TEXT)
         self.assertIn('while read -r check_id', TEXT)
         self.assertIn("未取得官方 Kody 完整回执，或仍有未解决线程。", TEXT)
         self.assertNotIn("max_by(.id)", TEXT)
