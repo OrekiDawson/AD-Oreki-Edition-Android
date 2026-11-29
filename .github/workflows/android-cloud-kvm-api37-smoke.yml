@@ -266,13 +266,23 @@ jobs:
           adb -s "$ANDROID_SERIAL" shell am force-stop "$PACKAGE"
           start_output="$(adb -s "$ANDROID_SERIAL" shell am start -W -n "$PACKAGE/$MAIN_ACTIVITY")"
           printf '%s\n' "$start_output" | tee smoke-evidence/launch.txt
-          grep -Eq 'Status: ok|LaunchState: [0-9]' smoke-evidence/launch.txt
+          grep -Eq 'Status: ok|LaunchState: (COLD|WARM|HOT|UNKNOWN)' smoke-evidence/launch.txt
           pid="$(adb -s "$ANDROID_SERIAL" shell pidof "$PACKAGE" | tr -d '\r')"
           test -n "$pid"
           resumed="$(adb -s "$ANDROID_SERIAL" shell dumpsys activity activities \
             | grep -m1 -E 'mResumedActivity|topResumedActivity' || true)"
-          printf 'pid=%s\n%s\n' "$pid" "$resumed" | tee smoke-evidence/process.txt
-          grep -Fq "$PACKAGE" smoke-evidence/process.txt
+          visible_window="$(adb -s "$ANDROID_SERIAL" shell dumpsys window windows \
+            | grep -m1 -F "$PACKAGE/$MAIN_ACTIVITY" || true)"
+          printf 'pid=%s\nresumed=%s\nvisible_window=%s\n' "$pid" "$resumed" "$visible_window" \
+            | tee smoke-evidence/process.txt
+          if [[ "$resumed" == *"$PACKAGE"* ]]; then
+            echo 'foreground=top-resumed' | tee -a smoke-evidence/process.txt
+          elif [[ "$visible_window" == *"$MAIN_ACTIVITY"* ]]; then
+            echo 'foreground=visible-window' | tee -a smoke-evidence/process.txt
+          else
+            echo '::error::Package process is alive but no resumed activity or visible window was observed'
+            exit 1
+          fi
           sleep 5
           test -n "$(adb -s "$ANDROID_SERIAL" shell pidof "$PACKAGE" | tr -d '\r')"
           adb -s "$ANDROID_SERIAL" exec-out screencap -p > smoke-evidence/api37-screen.png
@@ -290,6 +300,7 @@ jobs:
             echo "installed_package=$PACKAGE"
             echo "pid=$pid"
             echo "resumed=$resumed"
+            echo "visible_window=$visible_window"
             echo 'install=PASS'
             echo 'launch=PASS'
             echo 'five_second_process_liveness=PASS'
