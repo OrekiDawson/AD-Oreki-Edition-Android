@@ -89,15 +89,8 @@ object OrekiEternity {
             val targetEc = OrekiEcAutomation.nextTargetId()
 
             val column = if (targetEc == 4 || targetEc == 8) 123 else 121
-            var path = 71
-            val ec12 = eternityChallenge(12)
-            val ec11 = eternityChallenge(11)
-            if (ec12 != null && challengeCompleted(ec12) &&
-                ec11 != null && !challengeCompleted(ec11)
-            ) {
-                path = 73
-            }
-            ensureDimensionPathPreference(path)
+            val path = if (targetEc == 12) 73 else 71
+            ensureDimensionPathPreference(path, targetEc)
             val ec4RequiresZeroInfinities = GameApi.ec4RequiresZeroInfinities()
 
             val loader = OrekiEternity::class.java.classLoader
@@ -167,23 +160,28 @@ object OrekiEternity {
     /**
      * 首次时间研究维度分叉需要玩家选择一条路径；自动化存档可能留下空偏好，
      * 原版 DIMENSION_PATH 判据因此永久拒绝 71/72/73，EC6 的 121 列无法购买。
-     * 仅在偏好为空且当前树没有已购维度分叉研究时，通过原版 setter 选择目标维度路径。
+     * EC11/12 洗点后需要切换互斥路线。只在尚未购买分叉时更新偏好。
      */
     @JvmStatic
     fun shouldSeedDimensionPathPreference(
         preferredPaths: List<Int>?,
         purchasedStudies: List<Int>?,
+        targetEc: Int = 0,
     ): Boolean =
         preferredPaths != null &&
-            preferredPaths.isEmpty() &&
             purchasedStudies != null &&
-            purchasedStudies.none { it in 71..73 }
+            purchasedStudies.none { it in 71..73 } &&
+            when (targetEc) {
+                11 -> preferredPaths != listOf(1)
+                12 -> preferredPaths != listOf(3)
+                else -> preferredPaths.isEmpty()
+            }
 
-    private fun ensureDimensionPathPreference(dimensionPath: Int) {
-        val preferred = GameApi.preferredDimensionPaths()
-        if (preferred == null || preferred.isNotEmpty()) return
+    private fun ensureDimensionPathPreference(dimensionPath: Int, targetEc: Int) {
+        val preferred = GameApi.preferredDimensionPaths() ?: return
+        if (preferred.isNotEmpty() && targetEc !in 11..12) return
         val purchased = GameApi.purchasedNormalStudyIds()
-        if (!shouldSeedDimensionPathPreference(preferred, purchased)) return
+        if (!shouldSeedDimensionPathPreference(preferred, purchased, targetEc)) return
         val path = dimensionPath - 70
         val changed = GameApi.setPreferredDimensionPaths(listOf(path))
         Log.i(
@@ -338,9 +336,6 @@ object OrekiEternity {
         return true
     }
 
-    private fun challengeCompleted(challenge: Any): Boolean =
-        challenge.javaClass.getMethod("y").invoke(challenge) as Boolean
-
     private fun holdCrunch(): Boolean {
         if (!stageAutoHoldCrunchResolved) {
             val resolved = Class.forName(
@@ -364,6 +359,4 @@ object OrekiEternity {
             0
         }
 
-    private fun eternityChallenge(id: Int): Any? =
-        LegacyReflection.eternityChallenge(id)
 }

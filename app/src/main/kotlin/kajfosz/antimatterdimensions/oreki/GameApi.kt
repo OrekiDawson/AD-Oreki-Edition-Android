@@ -3745,7 +3745,7 @@ internal object GameApi {
 
     /**
      * 通过原版 `PreferredPaths.c(ArrayList)` 设置维度路径偏好。
-     * 这是时间研究树的选择配置，不是已购买研究或资源；调用方必须先确认为空偏好。
+     * 调用方须先确认当前研究树尚未购买维度分叉。
      */
     private var mPreferredPathsDimensionSetter: Method? = null
     private var mPreferredPathsDimensionSetterResolved: Boolean = false

@@ -4,7 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** [R132] 只初始化真正缺失的维度路径偏好，不覆盖玩家选择。 */
+/** 验证分叉偏好初始化与 EC11/12 洗点后的切换条件。 */
 class OrekiDimensionPathPreferenceTest {
     @Test
     fun `empty preference and no dimension study is seeded`() {
@@ -23,6 +23,14 @@ class OrekiDimensionPathPreferenceTest {
         assertFalse(seed(purchasedStudies = listOf(11, 21, 31, 41, 71)))
         assertFalse(seed(preferredPaths = null))
         assertFalse(seed(purchasedStudies = null))
+    }
+
+    @Test
+    fun `deep challenges switch stale preferences only before purchasing a path`() {
+        assertTrue(OrekiEternity.shouldSeedDimensionPathPreference(listOf(1), emptyList(), targetEc = 12))
+        assertTrue(OrekiEternity.shouldSeedDimensionPathPreference(listOf(3), emptyList(), targetEc = 11))
+        assertFalse(OrekiEternity.shouldSeedDimensionPathPreference(listOf(3), emptyList(), targetEc = 12))
+        assertFalse(OrekiEternity.shouldSeedDimensionPathPreference(listOf(1), listOf(71), targetEc = 12))
     }
 
     private fun seed(
