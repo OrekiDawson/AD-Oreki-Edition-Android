@@ -388,6 +388,14 @@ jobs:
         with:
           ref: 53e22137b966d7cbfdc8eec576f738394d817f37
           persist-credentials: false
+      - name: Check out receipt verifier from the dispatching workflow
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: orchestration
+          sparse-checkout: scripts/verify_pace_source_receipt.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Validate exact Source checks receipt
         env:
           GH_TOKEN: ${{ github.token }}
@@ -400,7 +408,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > pace-evidence/source-run.json
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
             > pace-evidence/source-jobs.json
-          python3 scripts/verify_pace_source_receipt.py \
+          python3 orchestration/scripts/verify_pace_source_receipt.py \
             --run-json pace-evidence/source-run.json \
             --jobs-json pace-evidence/source-jobs.json \
             --result-file pace-evidence/receipt.json \

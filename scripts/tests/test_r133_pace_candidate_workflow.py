@@ -45,7 +45,10 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
 
     def test_registered_ci_uses_offline_identity_verifier(self):
         for value in (
-            "scripts/verify_pace_source_receipt.py",
+            "ref: ${{ github.sha }}",
+            "path: orchestration",
+            "sparse-checkout: scripts/verify_pace_source_receipt.py",
+            "python3 orchestration/scripts/verify_pace_source_receipt.py",
             "--workflow-id 415873832",
             "--run-attempt 1",
             "--run-conclusion failure",
