@@ -15,6 +15,10 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
         cls.text = WORKFLOW.read_text(encoding="utf-8")
         cls.workflow = yaml.safe_load(cls.text)
 
+    def test_reusable_workflow_cannot_define_concurrency(self):
+        self.assertNotIn("\nconcurrency:\n", self.text)
+        self.assertIn("workflow_call:", self.text)
+
     def test_trigger_is_manual_and_branch_scoped(self):
         triggers = self.workflow.get(True, self.workflow.get("on", {}))
         self.assertEqual(set(triggers), {"workflow_call", "workflow_dispatch"})

@@ -41,10 +41,6 @@ name: R133 节奏候选云端非发布构建与短测
 permissions:
   contents: read
 
-concurrency:
-  group: r133-pace-candidate-nonpublish
-  cancel-in-progress: false
-
 env:
   EXPECTED_SOURCE_SHA: 53e22137b966d7cbfdc8eec576f738394d817f37
   PACE_BRANCH: r133/android-pace-candidate
