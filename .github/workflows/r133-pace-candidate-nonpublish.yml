@@ -119,7 +119,7 @@ jobs:
     name: 构建未签名节奏实验 APK
     needs: validate
     runs-on: ubuntu-latest
-    environment: android-candidate
+    environment: android-pace-candidate
     timeout-minutes: 120
     permissions:
       actions: read
@@ -129,6 +129,44 @@ jobs:
       OREKI_LEGACY_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/legacy
       OREKI_RUNNER_ASSETS: ${{ github.workspace }}/.oreki-private/assets
     steps:
+      - name: Require dedicated protected candidate environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: android-pace-candidate
+          PACE_BRANCH: r133/android-pace-candidate
+          BUNDLE_TOKEN_PRESENT: ${{ secrets.OREKI_BUILD_BUNDLE_TOKEN != '' }}
+          PRODUCTION_KEYSTORE_PRESENT: ${{ secrets.OREKI_KEYSTORE_B64 != '' || secrets.OREKI_KS_PASS != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$BUNDLE_TOKEN_PRESENT" == true ]]
+          [[ "$PRODUCTION_KEYSTORE_PRESENT" == false ]]
+          if ! environment="$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" 2>/dev/null)"; then
+            echo "::error::BLOCKED: first configure environment $ENVIRONMENT with required reviewer, pace-branch-only deployment policy, and bundle variables"
+            exit 1
+          fi
+          jq -e '
+            any(.protection_rules[]?;
+              .type == "required_reviewers" and ((.reviewers // []) | length > 0)) and
+            .deployment_branch_policy.custom_branch_policies == true and
+            .deployment_branch_policy.protected_branches == false
+          ' <<< "$environment" >/dev/null
+          if ! branches="$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT/deployment-branch-policies" 2>/dev/null)"; then
+            echo "::error::BLOCKED: configure the $PACE_BRANCH deployment branch policy for $ENVIRONMENT"
+            exit 1
+          fi
+          jq -e --arg branch "$PACE_BRANCH" '
+            [.branch_policies[] | select(.type == "branch" and .name == $branch)] | length == 1
+          ' <<< "$branches" >/dev/null
+          echo "PASS: dedicated candidate environment has approval and only the pace branch"
+      - name: Check out dispatching candidate orchestration
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: orchestration
+          sparse-checkout: |
+            scripts/analyze_early_pacing.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Checkout exact candidate source
         uses: actions/checkout@v7
         with:
@@ -482,6 +520,7 @@ jobs:
           python3 - "$SMOKE_SECONDS" <<'PY'
           import datetime
           import json
+          import os
           import pathlib
           import re
           import subprocess
@@ -508,7 +547,7 @@ jobs:
           manifest = pathlib.Path('smoke-evidence/short-manifest.jsonl')
           manifest.write_text(''.join(json.dumps(row) + '\n' for row in manifest_rows))
           subprocess.run([
-              'python3', 'scripts/analyze_early_pacing.py',
+              'python3', os.environ['GITHUB_WORKSPACE'] + '/orchestration/scripts/analyze_early_pacing.py',
               '--manifest', str(manifest),
               '--json', 'smoke-evidence/short-analysis.json',
           ], check=True)
@@ -560,6 +599,7 @@ jobs:
           python3 - "$DIRECTED_SECONDS" <<'PY'
           import datetime
           import json
+          import os
           import pathlib
           import re
           import subprocess
@@ -605,7 +645,7 @@ jobs:
           manifest = pathlib.Path('smoke-evidence/directed-manifest.jsonl')
           manifest.write_text(''.join(json.dumps(row) + '\n' for row in manifest_rows))
           subprocess.run([
-              'python3', 'scripts/analyze_early_pacing.py',
+              'python3', os.environ['GITHUB_WORKSPACE'] + '/orchestration/scripts/analyze_early_pacing.py',
               '--manifest', str(manifest),
               '--json', 'smoke-evidence/directed-analysis.json',
           ], check=False)

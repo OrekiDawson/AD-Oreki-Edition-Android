@@ -65,10 +65,14 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
         self.assertNotIn("secrets.", self.ci_text[self.ci_text.index("  pace-candidate-nonpublish:"):])
 
     def test_build_is_explicitly_unsigned_and_not_delivery_eligible(self):
-        self.assertIn("environment: android-candidate", self.text)
+        self.assertIn("environment: android-pace-candidate", self.text)
+        self.assertNotIn("environment: android-candidate", self.text)
         self.assertNotIn("environment: android-signing", self.text)
-        self.assertNotIn("OREKI_KEYSTORE_B64", self.text)
-        self.assertNotIn("OREKI_KS_PASS", self.text)
+        # The dedicated environment gate may inspect production-secret presence
+        # only to reject it; neither value may be passed to a build or signing step.
+        self.assertEqual(self.text.count("secrets.OREKI_KEYSTORE_B64"), 1)
+        self.assertEqual(self.text.count("secrets.OREKI_KS_PASS"), 1)
+        self.assertIn("PRODUCTION_KEYSTORE_PRESENT:", self.text)
         self.assertIn("oreki.allowUnsignedReleaseExperiment=true", self.text)
         self.assertIn('"unsigned-release-experiment-explicit"', self.text)
         self.assertIn("'delivery_eligible': False", self.text)
@@ -79,6 +83,21 @@ class PaceCandidateWorkflowTests(unittest.TestCase):
         self.assertIn("rm -rf evidence", self.text)
         self.assertNotIn("actions/download-artifact", self.text)
         self.assertNotIn("name: r133-pace-candidate-unsigned", self.text)
+
+    def test_dedicated_environment_is_fail_closed_and_has_no_production_signing(self):
+        for value in (
+            "Require dedicated protected candidate environment",
+            "BUNDLE_TOKEN_PRESENT: ${{ secrets.OREKI_BUILD_BUNDLE_TOKEN != '' }}",
+            "PRODUCTION_KEYSTORE_PRESENT: ${{ secrets.OREKI_KEYSTORE_B64 != '' || secrets.OREKI_KS_PASS != '' }}",
+            "[[ \"$BUNDLE_TOKEN_PRESENT\" == true ]]",
+            "[[ \"$PRODUCTION_KEYSTORE_PRESENT\" == false ]]",
+            ".type == \"required_reviewers\"",
+            ".deployment_branch_policy.custom_branch_policies == true",
+            "deployment-branch-policies",
+            "select(.type == \"branch\" and .name == $branch)",
+        ):
+            with self.subTest(value=value):
+                self.assertIn(value, self.text)
 
     def test_private_inputs_are_pinned_and_extracted_safely(self):
         for value in (
