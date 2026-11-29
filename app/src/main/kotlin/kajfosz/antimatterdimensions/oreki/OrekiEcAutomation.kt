@@ -521,6 +521,8 @@ object OrekiEcAutomation {
         // 真机表现就是 `PREPARE id=4 prereq=missing k=[143]` 之后 30 秒零进展。
         // 所以这里先跑一次原版 purchaseUntil（保留它对 EC11/EC12 维度分叉的处理），
         // 然后由 [paveTimeStudy] 递归补齐 EC 所需 TS 的**行内前置链**。
+        val rebuild = afterFirstReality()
+        var paved = false
         if (Abi.prereqOk(study) != true) {
             val k = Abi.intArray(study, "k") ?: emptyList()
             // [R97 真机 EC4 二次纠偏] **先铺路，后调 purchaseUntil**。
@@ -546,18 +548,25 @@ object OrekiEcAutomation {
                     if (buyResult == true) {
                         note("PREPARE id=" + target + " k=" + k + " paved-by-D=" + first +
                             " -> unlocked=" + Abi.unlocked())
-                        return true
+                        if (!rebuild) return true
+                        paved = true
                     }
                 }
             }
             paveVisited.clear()
             for (id in k) {
-                if (paveTimeStudy(id, 0)) {
+                if (Abi.prereqOk(study) == true) break
+                if (paveTimeStudy(id, 0, rebuild)) {
                     note("PREPARE id=" + target + " k=" + k + " pave=" + id +
                         " -> unlocked=" + Abi.unlocked())
-                    return true
+                    if (!rebuild) return true
+                    paved = true
                 }
             }
+        }
+        if (Abi.prereqOk(study) != true) {
+            if (paved) return true
+            val k = Abi.intArray(study, "k") ?: emptyList()
             val pu: Any? = null
             note("PREPARE id=" + target + " prereq=missing k=" + k + " purchaseUntil=" + pu +
                 " pave=none tt=" + Abi.theorem() + " " + Abi.tsChain(k))
@@ -587,7 +596,7 @@ object OrekiEcAutomation {
                 // 抢占本拍，避免其它模块用错误列填树。
                 paveVisited.clear()
                 for (id in k) {
-                    if (paveTimeStudy(id, 0)) {
+                    if (paveTimeStudy(id, 0, rebuild)) {
                         note("RESPEC-REPAVE id=" + target + " ts=" + id + " -> unlocked=" + Abi.unlocked())
                         break
                     }
@@ -601,7 +610,7 @@ object OrekiEcAutomation {
         if (Abi.canAfford(study) != true) {
             note("need-tt id=" + target + " unlocked=" + unlocked + " tt=" + Abi.theorem() +
                 " price=" + Abi.priceText(study))
-            return false
+            return paved
         }
 
         // ③ 原版 D()：unlocked != id 时按字节码必然 false；仍调用一次，留真机证据，
@@ -616,7 +625,7 @@ object OrekiEcAutomation {
         if (Abi.tailOk(study) != true) {
             note("blocked id=" + target + " tail=false globalBlocked=" + Abi.globalBlocked() +
                 " bought=" + Abi.alreadyBought(target) + " progressDone=" + Abi.hasExclusiveFree(study))
-            return false
+            return paved
         }
 
         // ⑤ 到这里只剩 B()（unlocked == id）不成立。
@@ -629,7 +638,7 @@ object OrekiEcAutomation {
         // 只跳过自指的 `a()`。扣费与置位**全部走原版方法**，不写完成位、不改 completions、不造资源。
         if (Abi.payPrice(study) != true) {
             note("pay-failed id=" + target + " tt=" + Abi.theorem() + " price=" + Abi.priceText(study))
-            return false
+            return paved
         }
         Abi.setUnlocked(study)
         Abi.afterSettle(study)
@@ -641,7 +650,7 @@ object OrekiEcAutomation {
             return true
         }
         note("settle-failed id=" + target + " unlocked=" + now + " tt=" + Abi.theorem())
-        return false
+        return paved
     }
 
     // --------------------------------------------------- 时间研究前置链递归铺路
@@ -653,9 +662,11 @@ object OrekiEcAutomation {
      * 不会处理「143 自己的 `k` 前置没买」的情况；而 EC 的 `A()` 只检查 `qu4.k` 里**任一项已买**，
      * 所以必须先由外部把那条 TS 连同行内前置链一起补通。
      *
-     * @return true = 本拍**真的**买下了一个时间研究（调用方据此占用节拍并立即返回）。
+     * 首次现实后，在同一拍沿原版购买入口补齐可负担的前置。
+     *
+     * @return true = 本拍实际购买了至少一项研究。
      */
-    private fun paveTimeStudy(id: Int, depth: Int): Boolean {
+    private fun paveTimeStudy(id: Int, depth: Int, rebuild: Boolean): Boolean {
         // [R97] 环检测：同一轮铺路内同一 id 只尝试一次，避免 k 链成环导致无限递归。
         if (!paveVisited.add(id)) return false
         if (depth > PAVE_DEPTH_MAX) {
@@ -680,16 +691,21 @@ object OrekiEcAutomation {
             val ok = Abi.tsBuy(ts) == true                  // 原版 D()：真扣 TT
             note("PAVE ts=" + id + " ok=" + ok + " price=" + Abi.tsPrice(ts) +
                 " tt=" + Abi.theorem() + " depth=" + depth)
-            return ok
+            if (ok || !rebuild) return ok
         }
         // 行内前置未满足 → 先补前置（深度受限，避免环）
         val pre = Abi.tsPrereqs(ts) ?: emptyList()
+        var paved = false
         for (pid in pre) {
-            if (paveTimeStudy(pid, depth + 1)) return true
+            if (paveTimeStudy(pid, depth + 1, rebuild)) {
+                if (!rebuild) return true
+                paved = true
+                if (Abi.tsCanBuy(ts) == true && Abi.tsBuy(ts) == true) return true
+            }
         }
         note("PAVE ts=" + id + " not-buyable depth=" + depth +
             " canBuy=" + Abi.tsCanBuy(ts) + " k=" + pre + " tt=" + Abi.theorem())
-        return false
+        return paved
     }
 
 
