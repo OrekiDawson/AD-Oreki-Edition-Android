@@ -33,6 +33,13 @@ object OrekiManagedAutobuyerAuthority {
     @JvmStatic
     fun activeNeedsWrite(actual: Boolean, target: Boolean): Boolean = actual != target
 
+    /**
+     * 原版永恒/现实重置可能把基础自动器的持久化 `isUnlocked` 清回 false。
+     * 只读结果明确为 false 时才由调度器恢复解锁；null 表示绑定不可读，fail-closed。
+     */
+    @JvmStatic
+    fun managedUnlockNeedsWrite(actual: Boolean?): Boolean = actual == false
+
     /** 原版大坍缩自动器的策略目标；MOD 所有权/阶段暂停是策略的一部分。 */
     @JvmStatic
     fun effectiveCrunchTarget(

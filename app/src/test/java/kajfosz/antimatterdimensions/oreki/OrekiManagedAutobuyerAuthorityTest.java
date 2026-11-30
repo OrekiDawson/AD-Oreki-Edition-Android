@@ -23,6 +23,13 @@ public class OrekiManagedAutobuyerAuthorityTest {
     }
 
     @Test
+    public void resetLockedBaseAutobuyerIsRestoredOnlyWhenExplicitlyFalse() {
+        assertTrue(OrekiManagedAutobuyerAuthority.managedUnlockNeedsWrite(false));
+        assertFalse(OrekiManagedAutobuyerAuthority.managedUnlockNeedsWrite(true));
+        assertFalse(OrekiManagedAutobuyerAuthority.managedUnlockNeedsWrite(null));
+    }
+
+    @Test
     public void modOwnershipAndStagePauseStayClosed() {
         assertTrue(OrekiManagedAutobuyerAuthority.effectiveCrunchTarget(true, false, false));
         assertFalse(OrekiManagedAutobuyerAuthority.effectiveCrunchTarget(false, false, false));

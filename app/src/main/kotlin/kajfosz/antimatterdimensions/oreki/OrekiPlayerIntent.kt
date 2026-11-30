@@ -35,7 +35,10 @@ object OrekiPlayerIntent {
     /** MOD 是否曾经把总开关置为 true。 */
     private var masterWrittenByMod: Boolean = false
 
-    /** 玩家是否已手动关闭总开关（一旦为 true 永不复位，直到玩家自己再打开）。 */
+    /**
+     * 兼容旧诊断字段。R134 起原版总开关与其他受管控制项一样由调度器独占，
+     * 玩家修改只保留到下一有效 tick，因此这里不再形成跨 tick 的永久否决。
+     */
     @Volatile
     private var masterPlayerDisabled: Boolean = false
 
@@ -46,28 +49,20 @@ object OrekiPlayerIntent {
         masterPlayerDisabled = false
     }
 
-    /**
-     * 每帧调用一次：原版总开关由玩家拥有，不属于策略恢复项目。
-     *
-     * 玩家关闭后立即登记为玩家意图，并持续保持关闭；只有玩家自己重新打开后，
-     * 才清除该意图。单项自动器仍由下方受管状态机按策略 tick 延迟恢复。
-     */
+    /** 每帧调用一次：清除旧会话遗留的全局玩家否决，调度器负责在有效 tick 恢复总开关。 */
     @JvmStatic
     fun refresh() {
         try {
             if (!OrekiAutomationScheduler.isEnabled()) {
                 clearManagedActivePending("master")
-                return
-            }
-            val on = GameApi.autobuyersOn()
-            if (on) {
-                clearManagedActivePending("master")
                 masterPlayerDisabled = false
                 return
             }
             clearManagedActivePending("master")
-            // 原版总开关关闭时托管层会让路；重新打开后下一有效 Tick 再统一应用策略。
-            masterPlayerDisabled = true
+            // 原版总开关属于调度器受管控制面。本帧观测到的关闭状态只能存活到
+            // 下一有效 tick，由 OrekiAutomationScheduler.restoreOriginalAutobuyersOn()
+            // 走原版 setter 恢复；不得把首次读到的默认关闭永久记成玩家意图。
+            masterPlayerDisabled = false
         } catch (_: Throwable) {
         }
     }
@@ -75,12 +70,11 @@ object OrekiPlayerIntent {
     /**
      * 玩家是否已明确关闭原版总开关（true = 让路）。
      *
-     * 注意语义：本函数**只回答「玩家有没有明确关过」**，不等于「此刻能不能接管」。
-     * 调用方还必须各自确认 `GameApi.autobuyersOn()`（原版总开关现值）与
-     * `OrekiAutomationScheduler.isEnabled()`（MOD 总开关）——三者互不等价。
+     * 只有独立 MOD 总开关可以关闭托管。原版总开关关闭或单项关闭均由策略在
+     * 下一有效 tick 恢复，保留有趣的临时手动输入但不形成永久闩锁。
      */
     @JvmStatic
-    fun mayTouchAutobuyers(): Boolean = !masterPlayerDisabled
+    fun mayTouchAutobuyers(): Boolean = OrekiAutomationScheduler.isEnabled()
 
     // ---------------- 受托管原版自动器：单项 isActive 统一状态机 ----------------
 

@@ -508,15 +508,17 @@ check("§81 受管节拍在配置优化层调用（allow 之外）",
 _pi = read(KT_DIR / "OrekiPlayerIntent.kt") if (KT_DIR / "OrekiPlayerIntent.kt").is_file() else ""
 check("§80.2 存在玩家意图守卫（Kotlin-only）",
       "object OrekiPlayerIntent" in _pi)
-check("§80.2 不得擅自打开玩家关闭的原版自动购买器",
+check("R134 调度器独占原版控制面，玩家修改只存活到下一有效 tick",
       "fun mayTouchAutobuyers" in _pi and "masterPlayerDisabled" in _pi
+      and "OrekiAutomationScheduler.isEnabled()" in _pi
+      and "masterPlayerDisabled = false" in _pi
       and "if (!OrekiPlayerIntent.mayTouchAutobuyers())" in stage)
 check("§80.2 受管坍缩配置由调度 Tick 唯一权威对账",
       "mayRewriteCrunchMode" not in _pi and "crunchModePlayerOwned" not in _pi
       and "OrekiPlayerIntent.refreshCrunchMode(" not in stage
       and "isNewConfigTick" in stage)
-check("§80.2 守卫每帧刷新（总开关写入值与当前值差异判定，不猜意图）",
-      "OrekiPlayerIntent.refresh()" in stage and "GameApi.autobuyersOn()" in _pi)
+check("R134 守卫每帧刷新且不得形成跨 tick 全局否决",
+       "OrekiPlayerIntent.refresh()" in stage and "masterPlayerDisabled = true" not in _pi)
 
 # ---------------------------------------------------------------- 24g. R96 第十五轮：先维度后献祭
 # 实测：顺序反了以后 sacrifice 每 10 秒独占名额，bulk 被 deny frame-held 31 次，

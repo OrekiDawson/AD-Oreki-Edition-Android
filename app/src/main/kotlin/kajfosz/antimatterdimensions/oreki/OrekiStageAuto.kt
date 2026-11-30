@@ -1032,21 +1032,14 @@ object OrekiStageAuto {
         // 统一延迟到下一策略 tick，实际购买仍由原版 autoBuyerTick 执行。
     }
 
-    /**
-     * 开局自动化：首次无限之前打开五类自动购买器。
-     *
-     * **只应用一次**（`earlyAutomationApplied` 闩锁）：否则玩家手动关掉任意自动购买器后
-     * 下一帧就被强制重开，等于剥夺开局阶段的手动控制权。
-     */
+    /** 开局自动化：首次无限前先尝试解锁基础自动购买器；后续由调度 tick 持续对账。 */
     @JvmStatic
     fun enableEarly() {
         // R85：关闭智能自动化后停止接管；重新开启后按受管配置的下一 tick 恢复。
         if (!OrekiAutomationScheduler.isEnabled()) return
         if (earlyAutomationApplied) return
-        // [R96 §80.2] 玩家手动修改原版总开关后，本帧只登记，下一策略 tick 恢复建议值。
         if (!OrekiPlayerIntent.mayTouchAutobuyers()) {
-            earlyAutomationApplied = true
-            Log.i(TAG_EARLY, "skip: player owns vanilla autobuyers")
+            Log.i(TAG_EARLY, "defer: scheduler tick will restore vanilla autobuyers")
             return
         }
         earlyAutomationApplied = true
@@ -1073,14 +1066,16 @@ object OrekiStageAuto {
      *     [vanillaBaseAutobuyerUnlocked]；
      *   · 大坍缩：**不在此列**，必须等首次真实大坍缩后才由原版挑战 12 路径解锁。
      *
-     * 写 `isUnlocked` 属于原版存档结构内的字段，读档后仍然有效；只在「首次无限之前」
-     * 且一次性闩锁内执行，不会每帧重写，也不会把玩家手动关闭的自动器强开。
+     * 写 `isUnlocked` 属于原版存档结构内的字段。首次无限前由 `enableEarly()` 调用，
+     * 之后只在新的策略 tick 且读回明确为 false 时恢复；不会逐帧重写，也不会按此
+     * 路径强开玩家单独关闭的 `isActive`。
      */
-    private fun applyBaseAutobuyerUnlocks() {
+    private fun applyBaseAutobuyerUnlocks(forceLog: Boolean = true) {
         var unlocked = 0
         var already = 0
         var unsupported = 0
         var activeOff = 0
+        var failed = 0
         val detail = StringBuilder()
 
         fun handle(label: String, target: Any?) {
@@ -1097,14 +1092,18 @@ object OrekiStageAuto {
             } else if (before) {
                 already++
                 detail.append(label).append(":already,")
-            } else {
+            } else if (OrekiManagedAutobuyerAuthority.managedUnlockNeedsWrite(before)) {
                 val after = GameApi.setAutobuyerUnlockedFlag(target, true)
                 if (after == true) {
                     unlocked++
                     detail.append(label).append(":on,")
                 } else {
+                    failed++
                     detail.append(label).append(":fail,")
                 }
+            } else {
+                unsupported++
+                detail.append(label).append(":unknown,")
             }
             // 只做只读观测：玩家关掉的项保持关闭，绝不在这里强开。
             if (GameApi.isAutobuyerActive(target) == false) activeOff++
@@ -1113,12 +1112,14 @@ object OrekiStageAuto {
         GameApi.dimensionAutobuyers()?.forEachIndexed { i, dim -> handle("dim" + (i + 1), dim) }
         handle("tickspeed", GameApi.tickspeedAutobuyer())
 
-        Log.i(
-            TAG_EARLY,
-            "OREKI_AUB unlocked=" + unlocked + " already=" + already +
-                " nofield=" + unsupported + " activeOff=" + activeOff +
-                " detail=" + detail,
-        )
+        if (forceLog || unlocked > 0 || failed > 0) {
+            Log.i(
+                TAG_EARLY,
+                "OREKI_AUB unlocked=" + unlocked + " already=" + already +
+                    " nofield=" + unsupported + " failed=" + failed +
+                    " activeOff=" + activeOff + " detail=" + detail,
+            )
+        }
     }
 
     /**
@@ -2111,6 +2112,9 @@ object OrekiStageAuto {
         if (!OrekiManagedAutobuyerAuthority.isNewConfigTick(tickId, appliedManagedConfigTickId)) return
         appliedManagedConfigTickId = tickId
         try {
+            // 永恒/现实重置会清空这些持久化解锁位。每次新策略 tick 先恢复解锁，
+            // 再对账 active/mode；否则 reconcile 会因 still-locked 永久跳过。
+            applyBaseAutobuyerUnlocks(forceLog = false)
             GameApi.dimensionAutobuyers()?.forEachIndexed { i, dim ->
                 if (reconcileManagedAutobuyer("dim" + (i + 1), dim, true)) {
                     reconcileIntField(
