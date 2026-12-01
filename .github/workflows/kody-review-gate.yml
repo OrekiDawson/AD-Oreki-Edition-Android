@@ -93,16 +93,22 @@ jobs:
           NUMBER: ${{ matrix.candidate.number }}
           SHA: ${{ matrix.candidate.sha }}
           WEB_SOURCE: OrekiDawson/AD-Oreki-Edition-Web
-          WEB_SHA: ed1246fa15bc05084dcb21dab2e3321f95364d3b
-          WEB_SCRIPT_SHA256: f29ceb9761ecf88edb965f55b80fe8c8b88d39c330084a5a97f0ec136134413f
+          WEB_SHA: 08941770cf9c3ceb30a18253ea164775efe0f66b
+          WEB_SCRIPT_SHA256: 6a369570e08c604231ca7be7667aba0470885fdf11b3db3d9f76392e5fa8ae68
+          WEB_HELPER_SHA256: f1e223527c0c69fe328343df657a44cdd2c36b9aed6ddbd1d9cda10c906350fe
         shell: bash
         run: |
           set -euo pipefail
           checker="$RUNNER_TEMP/check_kody_review.sh"
+          helper="$RUNNER_TEMP/select_kody_review_receipt.jq"
           gh api --header 'Accept: application/vnd.github.raw' \
             "repos/$WEB_SOURCE/contents/scripts/check_kody_review.sh?ref=$WEB_SHA" > "$checker"
+          gh api --header 'Accept: application/vnd.github.raw' \
+            "repos/$WEB_SOURCE/contents/scripts/select_kody_review_receipt.jq?ref=$WEB_SHA" > "$helper"
           printf '%s  %s\n' "$WEB_SCRIPT_SHA256" "$checker" | sha256sum --check --status
-          [[ "$(wc -c < "$checker")" -eq 4906 ]]
+          printf '%s  %s\n' "$WEB_HELPER_SHA256" "$helper" | sha256sum --check --status
+          [[ "$(wc -c < "$checker")" -eq 5024 ]]
+          [[ "$(wc -c < "$helper")" -eq 468 ]]
           bash -n "$checker"
 
           current="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.head.sha')"

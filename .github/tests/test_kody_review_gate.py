@@ -8,8 +8,9 @@ from pathlib import Path
 
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "kody-review-gate.yml"
 TEXT = WORKFLOW.read_text(encoding="utf-8")
-WEB_SHA = "ed1246fa15bc05084dcb21dab2e3321f95364d3b"
-SCRIPT_SHA256 = "f29ceb9761ecf88edb965f55b80fe8c8b88d39c330084a5a97f0ec136134413f"
+WEB_SHA = "08941770cf9c3ceb30a18253ea164775efe0f66b"
+SCRIPT_SHA256 = "6a369570e08c604231ca7be7667aba0470885fdf11b3db3d9f76392e5fa8ae68"
+HELPER_SHA256 = "f1e223527c0c69fe328343df657a44cdd2c36b9aed6ddbd1d9cda10c906350fe"
 
 
 class KodyReviewGateContractTests(unittest.TestCase):
@@ -29,9 +30,14 @@ class KodyReviewGateContractTests(unittest.TestCase):
     def test_shared_checker_is_immutable_and_checksum_verified(self):
         self.assertIn(f"WEB_SHA: {WEB_SHA}", TEXT)
         self.assertIn(f"WEB_SCRIPT_SHA256: {SCRIPT_SHA256}", TEXT)
+        self.assertIn(f"WEB_HELPER_SHA256: {HELPER_SHA256}", TEXT)
         self.assertIn("scripts/check_kody_review.sh?ref=$WEB_SHA", TEXT)
+        self.assertIn("scripts/select_kody_review_receipt.jq?ref=$WEB_SHA", TEXT)
         self.assertIn('sha256sum --check --status', TEXT)
         self.assertIn('wc -c < "$checker"', TEXT)
+        self.assertIn('wc -c < "$helper"', TEXT)
+        self.assertIn('printf \'%s  %s\\n\' "$WEB_HELPER_SHA256" "$helper" | sha256sum --check --status', TEXT)
+        self.assertLess(TEXT.index('wc -c < "$helper"'), TEXT.index('bash "$checker" "$SHA" "$NUMBER"'))
 
     def test_official_receipt_and_head_are_required_by_shared_checker(self):
         self.assertIn("github.event.check_run.app.id == 413034", TEXT)
