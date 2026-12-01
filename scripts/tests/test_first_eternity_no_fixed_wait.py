@@ -81,7 +81,9 @@ def assert_same_frame_guard(source):
         gate,
     )
     allow = re.search(r'\breturn\s+"allow"', gate)
-    if guard is None or allow is None or guard.start() >= allow.start():
+    if guard is None:
+        raise AssertionError("Missing same-frame crunch rejection")
+    if allow is None or guard.start() >= allow.start():
         raise AssertionError("Missing same-frame crunch rejection before allow")
     return start + guard.start(), start + guard.end()
 
@@ -115,7 +117,7 @@ class FirstEternityContracts(unittest.TestCase):
             for commented in ('// ' + guard, '/* ' + guard + ' */',
                               '/* outer /* nested */ ' + guard + ' */'):
                 with self.subTest(commented=commented):
-                    with self.assertRaises(AssertionError):
+                    with self.assertRaisesRegex(AssertionError, "Missing same-frame crunch rejection$"):
                         assert_same_frame_guard(prefix + commented + suffix)
         for mutated in (prefix + suffix + line,
                         prefix + 'return "allow"\n' + line + '\n}'):
@@ -126,16 +128,23 @@ class FirstEternityContracts(unittest.TestCase):
 
         source = (P / "OrekiStageAuto.kt").read_text()
         start, end = assert_same_frame_guard(source)
-        for guard in (line, block):
+        for guard in (line, block, line + ';'):
             # A comment repeating the guard must not change the selected span.
             variant = '// ' + line + '\n' + source[:start] + guard + source[end:]
             guard_start, guard_end = assert_same_frame_guard(variant)
             original = variant[guard_start:guard_end]
-            for commented in ('// ' + original.replace('\n', '\n// '),
+            for commented in ('// ' + original.replace('\n', '\n// ') + '\n',
                               '/* ' + original + ' */'):
                 with self.subTest(real_source=guard, commented=commented):
-                    with self.assertRaises(AssertionError):
+                    with self.assertRaisesRegex(AssertionError, "Missing same-frame crunch rejection$"):
                         assert_same_frame_guard(variant[:guard_start] + commented + variant[guard_end:])
+
+        same_line = prefix + line + '; return "allow"\n}'
+        start, end = assert_same_frame_guard(same_line)
+        commented = same_line[:start] + '// ' + same_line[start:end] + '\n' + same_line[end:]
+        self.assertIn('return "allow"', kotlin_code(commented))
+        with self.assertRaisesRegex(AssertionError, "Missing same-frame crunch rejection$"):
+            assert_same_frame_guard(commented)
 
 if __name__ == "__main__":
     unittest.main()
