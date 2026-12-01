@@ -5,7 +5,6 @@ import kajfosz.antimatterdimensions.player.Player
 /** Android 阶段倍率沿用 R132 的校准候选。 */
 object OrekiGamePace {
     const val DEFAULT_SPEED: Double = 500.0
-    const val POST_INFINITY_PRE_BREAK_SPEED: Double = 1800.0
     const val POST_BREAK_SPEED: Double = 70.0
     const val POST_REALITY_SPEED: Double = 3000.0
     const val MAX_SPEED: Double = 100000.0
@@ -41,7 +40,7 @@ object OrekiGamePace {
         hasReality == null || hasInfinity == null || broken == null -> null
         hasReality -> POST_REALITY_SPEED
         !hasInfinity -> DEFAULT_SPEED
-        !broken -> POST_INFINITY_PRE_BREAK_SPEED
+        !broken -> DEFAULT_SPEED
         else -> POST_BREAK_SPEED
     }
 }

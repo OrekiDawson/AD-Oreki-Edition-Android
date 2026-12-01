@@ -94,7 +94,7 @@ class SpeedSettingsActivity : Activity() {
         section("倍率说明").also {
             note(
                 it,
-                "新档托管节奏：首次无限前 ×500，首次无限后至 Break 前 ×1800，" +
+                "新档托管节奏：Break 前 ×500，" +
                     "Break 后至 Reality 前 ×70，Reality 后 ×3000。",
             )
             val details = details(it, "倍率与计时说明")
