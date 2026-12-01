@@ -1,0 +1,17 @@
+name: Android 首次永恒源码定向检查
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  first-eternity-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: 检查首次永恒源码门禁与坍缩保护
+        run: python3 -B -m unittest scripts.tests.test_first_eternity_no_fixed_wait -v
+      - name: 说明验证边界
+        run: echo "Source contracts only; proprietary APK, runtime settlement and pacing NOT RUN."
