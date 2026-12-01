@@ -33,13 +33,26 @@ class StageBuildWorkflowTest(unittest.TestCase):
                      "'delivery_eligible': False", "'release_eligible': False"):
             self.assertIn(text, self.text)
         uploads = [s for s in build['steps'] if s.get('uses', '').startswith('actions/upload-artifact@')]
-        self.assertEqual(len(uploads), 1)
-        paths = uploads[0]['with']['path']
-        self.assertNotIn('.apk', paths)
-        self.assertNotIn('player', paths)
-        self.assertIn('evidence/candidate-identity.json', paths)
-        for text in ('avdmanager', 'emulator', 'gh release', 'environment: android-signing'):
+        self.assertEqual(len(uploads), 2)
+        paths = [line.strip() for step in uploads for line in step['with']['path'].splitlines()]
+        self.assertEqual(set(paths), {
+            'evidence/candidate-identity.json', 'evidence/jar-fixes.json',
+            'evidence/release-signing-disposition.json', 'evidence/test-signature.txt',
+            'evidence/debug-signature.txt', 'evidence/fresh-launch.png',
+            '${{ runner.temp }}/android-observation/samples.jsonl',
+            '${{ runner.temp }}/android-observation/status.json',
+        })
+        for text in ('gh release', 'environment: android-signing'):
             self.assertNotIn(text, self.text)
+        for text in ('-accel on', 'ro.build.version.sdk', 'pm clear',
+                     'exec-out sha256sum', 'r135-stage-candidate-test-signed.apk',
+                     ':app:assembleDebug', 'net.oreki.antimatterdimensions.debug',
+                     '.debug_apk_sha256', 'cloud_long_run_observer.py',
+                     'OREKI_OBSERVATION_COMMENT_ID', 'ACTIONS_RUNTIME_TOKEN',
+                     '@actions/artifact@6.3.1', "'10800'"):
+            self.assertIn(text, self.text)
+        self.assertEqual(build['permissions']['issues'], 'write')
+        self.assertEqual(self.ci['jobs']['r135-stage-build']['permissions']['issues'], 'write')
 
 
 if __name__ == '__main__':

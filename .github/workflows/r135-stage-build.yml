@@ -57,10 +57,11 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     environment: android-r135-stage-candidate
-    timeout-minutes: 120
+    timeout-minutes: 240
     permissions:
       actions: read
       contents: read
+      issues: write
     env:
       OREKI_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/baseline/current
       OREKI_LEGACY_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/legacy
@@ -295,6 +296,77 @@ jobs:
           })
           (root / 'candidate-identity.json').write_text(json.dumps(report, indent=2) + '\n')
           PY
+      - name: Build isolated Debug observation APK
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bash ./gradlew :app:assembleDebug --no-daemon --console=plain
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          cp "$apk" "$GITHUB_WORKSPACE/evidence/r135-observation-debug.apk"
+          "$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$apk" > "$GITHUB_WORKSPACE/evidence/debug-signature.txt"
+          python3 - "$GITHUB_WORKSPACE/evidence" <<'PY'
+          import hashlib, json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          apk = root / 'r135-observation-debug.apk'
+          identity = root / 'candidate-identity.json'
+          report = json.loads(identity.read_text())
+          report['debug_apk_sha256'] = hashlib.sha256(apk.read_bytes()).hexdigest()
+          report['debug_apk_bytes'] = apk.stat().st_size
+          report['debug_package'] = 'net.oreki.antimatterdimensions.debug'
+          identity.write_text(json.dumps(report, indent=2) + '\n')
+          PY
+      - name: Start isolated API 37 KVM and verify fresh install
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'emulator' 'system-images;android-37.0;google_apis;x86_64' >/dev/null
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/r135-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force --name r135-api37 --package 'system-images;android-37.0;google_apis;x86_64' --device pixel_7_pro
+          nohup "$ANDROID_SDK_ROOT/emulator/emulator" -avd r135-api37 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/r135-emulator.log" 2>&1 &
+          serial=emulator-5554
+          booted=false
+          for _ in $(seq 1 150); do
+            if [[ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then booted=true; break; fi
+            sleep 2
+          done
+          test "$booted" = true
+          test "$(adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" = 37
+          test "$(adb -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          apk=evidence/r135-observation-debug.apk
+          expected="$(jq -er .debug_apk_sha256 evidence/candidate-identity.json)"
+          test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$expected"
+          adb -s "$serial" install "$apk"
+          package=net.oreki.antimatterdimensions.debug
+          installed="$(adb -s "$serial" shell pm path "$package" | tr -d '\r' | sed -n 's/^package://p')"
+          test -n "$installed"
+          test "$(adb -s "$serial" exec-out sha256sum "$installed" | cut -d' ' -f1)" = "$expected"
+          adb -s "$serial" shell pm clear "$package" | tr -d '\r' | grep -Fx Success
+          adb -s "$serial" shell am start -W -n "$package/kajfosz.antimatterdimensions.MainActivity" | grep -E 'Status: ok|LaunchState: (COLD|WARM|HOT|UNKNOWN)'
+          sleep 10
+          test -n "$(adb -s "$serial" shell pidof "$package" | tr -d '\r')"
+          for _ in $(seq 1 6); do
+            adb -s "$serial" shell uiautomator dump /sdcard/r135-ui.xml >/dev/null
+            tap="$(adb -s "$serial" shell cat /sdcard/r135-ui.xml | python3 -c '
+          import re, sys, xml.etree.ElementTree as ET
+          root = ET.parse(sys.stdin).getroot()
+          for node in root.iter("node"):
+              if node.get("text", "").strip() in ("开始游戏", "确定", "OK"):
+                  points = [int(x) for x in re.findall(r"\d+", node.get("bounds", ""))]
+                  if len(points) == 4:
+                      print((points[0] + points[2]) // 2, (points[1] + points[3]) // 2)
+                      break
+          ')"
+            [[ -n "$tap" ]] || break
+            adb -s "$serial" shell input tap $tap
+            sleep 2
+          done
+          adb -s "$serial" exec-out screencap -p > evidence/fresh-launch.png
+          test -s evidence/fresh-launch.png
       - name: Upload build identity only
         uses: actions/upload-artifact@v7
         with:
@@ -304,8 +376,42 @@ jobs:
             evidence/jar-fixes.json
             evidence/release-signing-disposition.json
             evidence/test-signature.txt
+            evidence/debug-signature.txt
+            evidence/fresh-launch.png
           if-no-files-found: error
           retention-days: 14
+      - name: Install pinned checkpoint uploader
+        run: npm install --prefix "$RUNNER_TEMP/r135-artifact" --ignore-scripts --no-save @actions/artifact@6.3.1
+      - name: Observe fresh game and publish status checkpoints
+        id: observe
+        uses: actions/github-script@v8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OBSERVATION_COMMENT_ID: ${{ vars.OREKI_OBSERVATION_COMMENT_ID }}
+          ANDROID_OBSERVER_ARTIFACT_MODULE: ${{ runner.temp }}/r135-artifact
+        with:
+          script: |
+            const { spawnSync } = require('child_process');
+            const comment = process.env.OBSERVATION_COMMENT_ID;
+            if (!/^[1-9][0-9]*$/.test(comment || '')) throw new Error('Missing dedicated observation comment ID');
+            if (!process.env.ACTIONS_RUNTIME_TOKEN || !process.env.ACTIONS_RESULTS_URL) throw new Error('Actions artifact runtime unavailable');
+            const result = spawnSync('python3', [
+              'source/scripts/cloud_long_run_observer.py', '--device', 'emulator-5554',
+              '--repo', process.env.GITHUB_REPOSITORY, '--comment', comment,
+              '--seconds', '10800', '--output', process.env.RUNNER_TEMP + '/android-observation'
+            ], { stdio: 'inherit', env: process.env });
+            if (result.error) throw result.error;
+            if (result.status !== 0) throw new Error('Observation did not complete');
+      - name: Upload observation summary
+        if: always() && steps.observe.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: r135-observation-summary
+          path: |
+            ${{ runner.temp }}/android-observation/samples.jsonl
+            ${{ runner.temp }}/android-observation/status.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Remove ephemeral APK and signing material
         if: always()
         run: rm -rf evidence "$RUNNER_TEMP/r135-stage-test-key"

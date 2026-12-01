@@ -29,6 +29,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: write
     uses: ./.github/workflows/r135-stage-build.yml
     with:
       source_sha: ${{ inputs.r135_source_sha }}

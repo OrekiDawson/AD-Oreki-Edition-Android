@@ -305,6 +305,7 @@ object OrekiStageAuto {
         try {
             // 统一调度器开帧：必须第一句。同帧最多一个受控动作由它保证。
             OrekiAutomationScheduler.beginFrame()
+            OrekiCloudObservation.tick()
             managedConfigTickId = 0L
             managedCrunchTarget = null
 
