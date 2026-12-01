@@ -15,7 +15,7 @@ public class OrekiGamePaceTest {
         assertEquals(40.0, OrekiGamePace.stageTargetSpeed(false, false, false, false, null, true), 0.0);
         assertNull(OrekiGamePace.stageTargetSpeed(false, false, false, false, null, false));
         assertNull(OrekiGamePace.stageTargetSpeed(false, false, false, false, false, null));
-        assertEquals(400.0, OrekiGamePace.stageTargetSpeed(true, false, false, false, false, false), 0.0);
+        assertEquals(420.0, OrekiGamePace.stageTargetSpeed(true, false, false, false, false, false), 0.0);
         assertEquals(40.0, OrekiGamePace.stageTargetSpeed(true, true, false, false, false, false), 0.0);
         assertEquals(7.0, OrekiGamePace.stageTargetSpeed(false, false, true, false, false, false), 0.0);
         assertEquals(6000.0, OrekiGamePace.stageTargetSpeed(false, false, false, true, false, false), 0.0);
@@ -34,8 +34,8 @@ public class OrekiGamePaceTest {
         Object first = new Object();
         Object second = new Object();
         assertEquals(32.0, memory.resolve(first, null), 0.0);
-        assertEquals(400.0, memory.resolve(first, 400.0), 0.0);
-        assertEquals(400.0, memory.resolve(first, null), 0.0);
+        assertEquals(420.0, memory.resolve(first, 420.0), 0.0);
+        assertEquals(420.0, memory.resolve(first, null), 0.0);
         assertEquals(32.0, memory.resolve(second, null), 0.0);
         assertEquals(7.0, memory.resolve(second, 7.0), 0.0);
         assertEquals(32.0, memory.resolve(null, null), 0.0);

@@ -21,7 +21,7 @@ internal class StageSpeedMemory {
 object OrekiGamePace {
     const val DEFAULT_SPEED: Double = 32.0
     const val POST_FIRST_BOOST_SPEED: Double = 40.0
-    const val POST_INFINITY_SPEED: Double = 400.0
+    const val POST_INFINITY_SPEED: Double = 420.0
     const val POST_BREAK_SPEED: Double = 40.0
     const val POST_ETERNITY_SPEED: Double = 7.0
     const val POST_REALITY_SPEED: Double = 6000.0

@@ -1780,9 +1780,8 @@ object OrekiStageAuto {
                 // 与 `fail ipmult-reserve cost=1.0e1`，ipMult 一级都买不到，单次坍缩
                 // 收益恒定 10 IP，Break 门槛不可达。这里在花光之前先让 ipMult 拿到
                 // 机会（内部仍带「扣完仍保住 ID1 门槛」的算术），ID 用剩余余额买。
-                if (cmp(GameApi.eternities(), 0.0) == 0) {
-                    buyInfinityUpgrades()
-                }
+                // 即使 ID 没买成，升级成功也必须作为真实动作交给调度器记账。
+                val upgradeBought = cmp(GameApi.eternities(), 0.0) == 0 && buyInfinityUpgrades()
                 val before = GameApi.idPurchases(id)
                 if (before == 0L) {
                     GameApi.idBuySingle(id)
@@ -1794,7 +1793,7 @@ object OrekiStageAuto {
                     Log.i(TAG_ID, tier.toString())
                     true
                 } else {
-                    false
+                    upgradeBought
                 }
             }
         }

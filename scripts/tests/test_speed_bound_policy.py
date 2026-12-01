@@ -41,7 +41,7 @@ class SpeedBoundPolicyTests(unittest.TestCase):
             ROOT / "app/src/main/kotlin/kajfosz/antimatterdimensions/oreki/OrekiGamePace.kt"
         ).read_text(encoding="utf-8")
         self.assertIn("const val DEFAULT_SPEED: Double = 32.0", source)
-        self.assertIn("const val POST_INFINITY_SPEED: Double = 400.0", source)
+        self.assertIn("const val POST_INFINITY_SPEED: Double = 420.0", source)
         self.assertIn("const val POST_BREAK_SPEED: Double = 40.0", source)
         self.assertIn("const val POST_ETERNITY_SPEED: Double = 7.0", source)
         self.assertIn("const val POST_REALITY_SPEED: Double = 6000.0", source)
