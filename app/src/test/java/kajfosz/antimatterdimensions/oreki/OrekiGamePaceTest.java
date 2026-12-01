@@ -14,10 +14,29 @@ public class OrekiGamePaceTest {
         assertEquals(40.0, OrekiGamePace.stageTargetSpeed(true, true, false, false), 0.0);
         assertEquals(7.0, OrekiGamePace.stageTargetSpeed(false, false, true, false), 0.0);
         assertEquals(6000.0, OrekiGamePace.stageTargetSpeed(false, false, false, true), 0.0);
-        assertNull(OrekiGamePace.stageTargetSpeed(null, true, false, false));
+        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(null, true, false, false), 0.0);
+        assertEquals(7.0, OrekiGamePace.stageTargetSpeed(null, null, true, false), 0.0);
+        assertEquals(6000.0, OrekiGamePace.stageTargetSpeed(null, null, null, true), 0.0);
+        assertNull(OrekiGamePace.stageTargetSpeed(null, false, false, false));
         assertNull(OrekiGamePace.stageTargetSpeed(true, null, false, false));
         assertNull(OrekiGamePace.stageTargetSpeed(true, true, null, false));
         assertNull(OrekiGamePace.stageTargetSpeed(true, true, false, null));
+    }
+
+    @Test
+    public void unreadableStateKeepsOnlyTheSamePlayersLastSpeed() {
+        StageSpeedMemory memory = new StageSpeedMemory();
+        Object first = new Object();
+        Object second = new Object();
+        assertEquals(40.0, memory.resolve(first, null), 0.0);
+        assertEquals(500.0, memory.resolve(first, 500.0), 0.0);
+        assertEquals(500.0, memory.resolve(first, null), 0.0);
+        assertEquals(40.0, memory.resolve(second, null), 0.0);
+        assertEquals(7.0, memory.resolve(second, 7.0), 0.0);
+        assertEquals(40.0, memory.resolve(null, null), 0.0);
+        assertEquals(40.0, memory.resolve(second, null), 0.0);
+        assertEquals(6000.0, memory.resolve(second, 6000.0), 0.0);
+        assertEquals(40.0, memory.resolve(second, 40.0), 0.0);
     }
 
     @Test

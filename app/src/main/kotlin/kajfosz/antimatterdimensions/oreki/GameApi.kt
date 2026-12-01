@@ -875,20 +875,22 @@ internal object GameApi {
      * 失败语义：fail-closed —— 字段读取失败时返回 false（按「未 Break」处理），
      * 且首次失败会 dump 一次 Player 字段名到 logcat 便于定位，不静默吞掉。
      */
-    fun isBroken(): Boolean {
-        val direct = readGameField(player(), "brake") as? Boolean
+    fun isBroken(): Boolean = isBrokenOrNull(player()) ?: false
+
+    internal fun isBrokenOrNull(currentPlayer: Any?): Boolean? {
+        val direct = readGameField(currentPlayer, "brake") as? Boolean
         if (direct == null) {
             // [R116-02-01 诊断] 字段名反射失败时 dump 一次 Player 的字段名，确认真实 DEX 名。
             if (!isBrokenDiagnosed) {
                 isBrokenDiagnosed = true
                 try {
-                    val names = player()?.javaClass?.declaredFields?.joinToString(",") { it.name }
+                    val names = currentPlayer?.javaClass?.declaredFields?.joinToString(",") { it.name }
                     android.util.Log.i("OREKI_BROKEN", "dump brake missing; fields=" + names)
                 } catch (e: Throwable) {
                     android.util.Log.i("OREKI_BROKEN", "dump failed: " + e)
                 }
             }
-            return false
+            return null
         }
         return direct
     }

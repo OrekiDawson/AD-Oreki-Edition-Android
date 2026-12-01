@@ -107,7 +107,7 @@ object OrekiSpeed {
     fun mult(): Double {
         val current = settings
         return if (current.stageMode) {
-            OrekiGamePace.currentStageSpeed() ?: defaultSpeed
+            OrekiGamePace.currentStageSpeed()
         } else {
             current.manualMultiplier
         }
