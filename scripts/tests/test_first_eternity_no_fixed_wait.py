@@ -83,6 +83,7 @@ def assert_same_frame_guard(source):
     allow = re.search(r'\breturn\s+"allow"', gate)
     if guard is None or allow is None or guard.start() >= allow.start():
         raise AssertionError("Missing same-frame crunch rejection before allow")
+    return start + guard.start(), start + guard.end()
 
 
 class FirstEternityContracts(unittest.TestCase):
@@ -124,11 +125,17 @@ class FirstEternityContracts(unittest.TestCase):
         assert_same_frame_guard(prefix + 'val brace = "}" // }\n' + block + suffix)
 
         source = (P / "OrekiStageAuto.kt").read_text()
-        self.assertEqual(source.count(line), 1)
-        for commented in ('// ' + line, '/* ' + line + ' */'):
-            with self.subTest(real_source=commented):
-                with self.assertRaises(AssertionError):
-                    assert_same_frame_guard(source.replace(line, commented, 1))
+        start, end = assert_same_frame_guard(source)
+        for guard in (line, block):
+            # A comment repeating the guard must not change the selected span.
+            variant = '// ' + line + '\n' + source[:start] + guard + source[end:]
+            guard_start, guard_end = assert_same_frame_guard(variant)
+            original = variant[guard_start:guard_end]
+            for commented in ('// ' + original.replace('\n', '\n// '),
+                              '/* ' + original + ' */'):
+                with self.subTest(real_source=guard, commented=commented):
+                    with self.assertRaises(AssertionError):
+                        assert_same_frame_guard(variant[:guard_start] + commented + variant[guard_end:])
 
 if __name__ == "__main__":
     unittest.main()
