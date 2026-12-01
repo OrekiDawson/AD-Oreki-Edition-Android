@@ -13,8 +13,12 @@ class FirstEternityContracts(unittest.TestCase):
         for x in ("OrekiAutomationScheduler.isEnabled()", "autoEternitySwitchOn()", "bootstrapActive()", "adoptionDriveActive()", "GameApi.canEternity()"):
             self.assertIn(x, c)
         s = (P / "OrekiStageAuto.kt").read_text()
-        for x in ("OrekiAutoEternityGate.reason()", "if (crunchSkipFrames > 0)", "GameApi.eternityTick()"):
-            self.assertIn(x, s)
+        gate = s.split("private fun eternityGateReason(): String {", 1)[1].split("private fun tickEternityGated()", 1)[0]
+        self.assertIn("OrekiAutoEternityGate.reason()", gate)
+        guard = 'if (crunchSkipFrames > 0) return "same-frame-crunch"'
+        self.assertIn(guard, gate)
+        self.assertLess(gate.index(guard), gate.index('return "allow"'))
+        self.assertIn("GameApi.eternityTick()", s)
         c = (P / "OrekiCrunchPolicy.kt").read_text()
         for x in ("ETERNITY_HOLD_MAX_MS", 'Decision(false, "eternity-hold")', 'Decision(true, "eternity-hold-timeout")'):
             self.assertIn(x, c)
