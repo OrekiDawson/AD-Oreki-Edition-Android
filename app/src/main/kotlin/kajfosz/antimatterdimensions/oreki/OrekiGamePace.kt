@@ -19,8 +19,9 @@ internal class StageSpeedMemory {
 
 /** 与 Web 阶段倍率候选保持一致。 */
 object OrekiGamePace {
-    const val DEFAULT_SPEED: Double = 36.0
-    const val POST_INFINITY_SPEED: Double = 500.0
+    const val DEFAULT_SPEED: Double = 32.0
+    const val POST_FIRST_BOOST_SPEED: Double = 40.0
+    const val POST_INFINITY_SPEED: Double = 400.0
     const val POST_BREAK_SPEED: Double = 40.0
     const val POST_ETERNITY_SPEED: Double = 7.0
     const val POST_REALITY_SPEED: Double = 6000.0
@@ -49,7 +50,8 @@ object OrekiGamePace {
             val broken = GameApi.isBrokenOrNull(player)
             if (broken == true) POST_BREAK_SPEED
             else if (broken == null) null
-            else stageTargetSpeed(player.C().compareTo(0) > 0, false, false, false)
+            else if (player.C().compareTo(0) > 0) POST_INFINITY_SPEED
+            else stageTargetSpeed(false, false, false, false, player.u() > 0.0, player.A() > 0L)
         }
     } catch (_: Exception) {
         null
@@ -69,6 +71,8 @@ object OrekiGamePace {
         broken: Boolean?,
         hasEternity: Boolean?,
         hasReality: Boolean?,
+        hasBoost: Boolean?,
+        hasGalaxy: Boolean?,
     ): Double? = when {
         hasReality == null -> null
         hasReality -> POST_REALITY_SPEED
@@ -78,6 +82,8 @@ object OrekiGamePace {
         broken -> POST_BREAK_SPEED
         hasInfinity == null -> null
         hasInfinity -> POST_INFINITY_SPEED
+        hasBoost == true || hasGalaxy == true -> POST_FIRST_BOOST_SPEED
+        hasBoost == null || hasGalaxy == null -> null
         else -> DEFAULT_SPEED
     }
 }

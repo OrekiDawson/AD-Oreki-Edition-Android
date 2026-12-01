@@ -9,18 +9,23 @@ import org.junit.Test;
 public class OrekiGamePaceTest {
     @Test
     public void stageFollowsActualProgressAndResetPriority() {
-        assertEquals(36.0, OrekiGamePace.stageTargetSpeed(false, false, false, false), 0.0);
-        assertEquals(500.0, OrekiGamePace.stageTargetSpeed(true, false, false, false), 0.0);
-        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(true, true, false, false), 0.0);
-        assertEquals(7.0, OrekiGamePace.stageTargetSpeed(false, false, true, false), 0.0);
-        assertEquals(6000.0, OrekiGamePace.stageTargetSpeed(false, false, false, true), 0.0);
-        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(null, true, false, false), 0.0);
-        assertEquals(7.0, OrekiGamePace.stageTargetSpeed(null, null, true, false), 0.0);
-        assertEquals(6000.0, OrekiGamePace.stageTargetSpeed(null, null, null, true), 0.0);
-        assertNull(OrekiGamePace.stageTargetSpeed(null, false, false, false));
-        assertNull(OrekiGamePace.stageTargetSpeed(true, null, false, false));
-        assertNull(OrekiGamePace.stageTargetSpeed(true, true, null, false));
-        assertNull(OrekiGamePace.stageTargetSpeed(true, true, false, null));
+        assertEquals(32.0, OrekiGamePace.stageTargetSpeed(false, false, false, false, false, false), 0.0);
+        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(false, false, false, false, true, false), 0.0);
+        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(false, false, false, false, false, true), 0.0);
+        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(false, false, false, false, null, true), 0.0);
+        assertNull(OrekiGamePace.stageTargetSpeed(false, false, false, false, null, false));
+        assertNull(OrekiGamePace.stageTargetSpeed(false, false, false, false, false, null));
+        assertEquals(400.0, OrekiGamePace.stageTargetSpeed(true, false, false, false, false, false), 0.0);
+        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(true, true, false, false, false, false), 0.0);
+        assertEquals(7.0, OrekiGamePace.stageTargetSpeed(false, false, true, false, false, false), 0.0);
+        assertEquals(6000.0, OrekiGamePace.stageTargetSpeed(false, false, false, true, false, false), 0.0);
+        assertEquals(40.0, OrekiGamePace.stageTargetSpeed(null, true, false, false, false, false), 0.0);
+        assertEquals(7.0, OrekiGamePace.stageTargetSpeed(null, null, true, false, false, false), 0.0);
+        assertEquals(6000.0, OrekiGamePace.stageTargetSpeed(null, null, null, true, false, false), 0.0);
+        assertNull(OrekiGamePace.stageTargetSpeed(null, false, false, false, false, false));
+        assertNull(OrekiGamePace.stageTargetSpeed(true, null, false, false, false, false));
+        assertNull(OrekiGamePace.stageTargetSpeed(true, true, null, false, false, false));
+        assertNull(OrekiGamePace.stageTargetSpeed(true, true, false, null, false, false));
     }
 
     @Test
@@ -28,15 +33,15 @@ public class OrekiGamePaceTest {
         StageSpeedMemory memory = new StageSpeedMemory();
         Object first = new Object();
         Object second = new Object();
-        assertEquals(36.0, memory.resolve(first, null), 0.0);
-        assertEquals(500.0, memory.resolve(first, 500.0), 0.0);
-        assertEquals(500.0, memory.resolve(first, null), 0.0);
-        assertEquals(36.0, memory.resolve(second, null), 0.0);
+        assertEquals(32.0, memory.resolve(first, null), 0.0);
+        assertEquals(400.0, memory.resolve(first, 400.0), 0.0);
+        assertEquals(400.0, memory.resolve(first, null), 0.0);
+        assertEquals(32.0, memory.resolve(second, null), 0.0);
         assertEquals(7.0, memory.resolve(second, 7.0), 0.0);
-        assertEquals(36.0, memory.resolve(null, null), 0.0);
-        assertEquals(36.0, memory.resolve(second, null), 0.0);
+        assertEquals(32.0, memory.resolve(null, null), 0.0);
+        assertEquals(32.0, memory.resolve(second, null), 0.0);
         assertEquals(6000.0, memory.resolve(second, 6000.0), 0.0);
-        assertEquals(36.0, memory.resolve(second, 36.0), 0.0);
+        assertEquals(32.0, memory.resolve(second, 32.0), 0.0);
     }
 
     @Test
