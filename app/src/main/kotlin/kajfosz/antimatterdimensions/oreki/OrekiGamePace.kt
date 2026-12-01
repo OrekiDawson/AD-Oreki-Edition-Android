@@ -19,7 +19,7 @@ internal class StageSpeedMemory {
 
 /** 与 Web 阶段倍率候选保持一致。 */
 object OrekiGamePace {
-    const val DEFAULT_SPEED: Double = 40.0
+    const val DEFAULT_SPEED: Double = 36.0
     const val POST_INFINITY_SPEED: Double = 500.0
     const val POST_BREAK_SPEED: Double = 40.0
     const val POST_ETERNITY_SPEED: Double = 7.0

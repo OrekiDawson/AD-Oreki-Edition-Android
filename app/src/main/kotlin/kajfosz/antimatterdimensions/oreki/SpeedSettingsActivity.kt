@@ -94,7 +94,7 @@ class SpeedSettingsActivity : Activity() {
         section("倍率说明").also {
             note(
                 it,
-                "阶段自动：首次无限前 ×40，首次无限后 ×500，" +
+                "阶段自动：首次无限前 ×36，首次无限后 ×500，" +
                     "Break 后 ×40，首次永恒后 ×7，首次 Reality 后 ×6000。",
             )
             val details = details(it, "倍率与计时说明")
