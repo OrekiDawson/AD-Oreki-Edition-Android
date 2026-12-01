@@ -1,5 +1,6 @@
 from pathlib import Path
 import unittest
+import re
 P = Path(__file__).resolve().parents[2] / "app/src/main/kotlin/kajfosz/antimatterdimensions/oreki"
 class FirstEternityContracts(unittest.TestCase):
     def test_source_guards(self):
@@ -15,9 +16,13 @@ class FirstEternityContracts(unittest.TestCase):
         s = (P / "OrekiStageAuto.kt").read_text()
         gate = s.split("private fun eternityGateReason(): String {", 1)[1].split("private fun tickEternityGated()", 1)[0]
         self.assertIn("OrekiAutoEternityGate.reason()", gate)
-        guard = 'if (crunchSkipFrames > 0) return "same-frame-crunch"'
-        self.assertIn(guard, gate)
-        self.assertLess(gate.index(guard), gate.index('return "allow"'))
+        guard = re.search(
+            r'\bif\s*\(\s*crunchSkipFrames\s*>\s*0\s*\)\s*'
+            r'(?:return\s+"same-frame-crunch"|\{\s*return\s+"same-frame-crunch"\s*;?\s*\})',
+            gate,
+        )
+        self.assertIsNotNone(guard, "Missing same-frame crunch rejection")
+        self.assertLess(guard.start(), gate.index('return "allow"'))
         self.assertIn("GameApi.eternityTick()", s)
         c = (P / "OrekiCrunchPolicy.kt").read_text()
         for x in ("ETERNITY_HOLD_MAX_MS", 'Decision(false, "eternity-hold")', 'Decision(true, "eternity-hold-timeout")'):
