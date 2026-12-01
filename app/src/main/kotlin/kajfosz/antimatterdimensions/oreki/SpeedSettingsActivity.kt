@@ -94,8 +94,8 @@ class SpeedSettingsActivity : Activity() {
         section("倍率说明").also {
             note(
                 it,
-                "新档托管节奏：Break 前 ×500，" +
-                    "Break 后至 Reality 前 ×70，Reality 后 ×3000。",
+                "阶段自动：首次无限前 ×40，首次无限后 ×500，" +
+                    "Break 后 ×40，首次永恒后 ×7，首次 Reality 后 ×6000。",
             )
             val details = details(it, "倍率与计时说明")
             note(details, "倍率说明：加速作用于每个 tick 的游戏时间差，所以维度生产、时间机制、自动购买器都按倍率推进。现实时间字段（thisInfinity.realTime / realTimePlayed / previousRunRealTime）走独立累加，不受加速影响。需要注意：本次无限用时、本次永恒/现实用时、累计游戏时长、最佳无限/永恒时间这类「游戏时间」字段会被倍率放大；以它们为判据的 6 处成就/挑战判定和 4 处最佳记录尚未还原，属已知项，待确认后单独处理。")
