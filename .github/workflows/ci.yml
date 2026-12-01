@@ -6,6 +6,15 @@ name: Android 源码持续集成
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      r135_source_sha:
+        description: Exact R135 source SHA (optional, for non-publish build)
+        required: false
+        type: string
+      r135_source_ci_run_id:
+        description: Successful source check run for the R135 source SHA
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,6 +24,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  r135-stage-build:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/r135/android-stage-speed-cloud' && inputs.r135_source_sha != '' && inputs.r135_source_ci_run_id != ''
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/r135-stage-build.yml
+    with:
+      source_sha: ${{ inputs.r135_source_sha }}
+      source_ci_run_id: ${{ inputs.r135_source_ci_run_id }}
+
   change-scope:
     name: 判定纯 AGENTS.md 变更
     runs-on: ubuntu-latest

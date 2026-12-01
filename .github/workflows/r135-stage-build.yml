@@ -1,0 +1,311 @@
+name: R135 stage candidate build (non-publish)
+
+'on':
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      source_ci_run_id:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Verify exact candidate source and CI receipt
+    if: github.ref == 'refs/heads/r135/android-stage-speed-cloud'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      source_sha: ${{ steps.identity.outputs.source_sha }}
+      source_ci_run_id: ${{ steps.identity.outputs.source_ci_run_id }}
+    steps:
+      - name: Verify immutable source and source check
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_CI_RUN_ID: ${{ inputs.source_ci_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_CI_RUN_ID" =~ ^[0-9]+$ ]]
+          repo="$GITHUB_REPOSITORY"
+          branch='r135/android-stage-speed'
+          test "$(gh api "repos/$repo/commits/$SOURCE_SHA" --jq .sha)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$repo/branches/$branch" --jq .commit.sha)" = "$SOURCE_SHA"
+          run="$(gh api "repos/$repo/actions/runs/$SOURCE_CI_RUN_ID")"
+          jq -e --arg sha "$SOURCE_SHA" --arg branch "$branch" '
+            .path == ".github/workflows/ci.yml" and .event == "workflow_dispatch" and
+            .status == "completed" and .head_sha == $sha and .head_branch == $branch
+          ' <<< "$run" >/dev/null
+          jobs="$(gh api "repos/$repo/actions/runs/$SOURCE_CI_RUN_ID/jobs?per_page=100")"
+          jq -e --arg sha "$SOURCE_SHA" '
+            any(.jobs[]; .head_sha == $sha and
+              .name == "Source checks (no proprietary APK baseline)" and
+              .status == "completed" and .conclusion == "success")
+          ' <<< "$jobs" >/dev/null
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "source_ci_run_id=$SOURCE_CI_RUN_ID" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build non-publish APK
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: android-r135-stage-candidate
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    env:
+      OREKI_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/baseline/current
+      OREKI_LEGACY_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/legacy
+      OREKI_RUNNER_ASSETS: ${{ github.workspace }}/.oreki-private/assets
+    steps:
+      - name: Require isolated protected build environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_TOKEN_PRESENT: ${{ secrets.OREKI_BUILD_BUNDLE_TOKEN != '' }}
+          PRODUCTION_KEYSTORE_PRESENT: ${{ secrets.OREKI_KEYSTORE_B64 != '' || secrets.OREKI_KS_PASS != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$BUNDLE_TOKEN_PRESENT" == true && "$PRODUCTION_KEYSTORE_PRESENT" == false ]]
+          environment="$(gh api "repos/$GITHUB_REPOSITORY/environments/android-r135-stage-candidate")"
+          jq -e '
+            any(.protection_rules[]?; .type == "required_reviewers" and ((.reviewers // []) | length > 0)) and
+            .deployment_branch_policy.custom_branch_policies == true and
+            .deployment_branch_policy.protected_branches == false
+          ' <<< "$environment" >/dev/null
+          branches="$(gh api "repos/$GITHUB_REPOSITORY/environments/android-r135-stage-candidate/deployment-branch-policies")"
+          jq -e '
+            (.branch_policies | length == 1) and
+            .branch_policies[0].type == "branch" and
+            .branch_policies[0].name == "r135/android-stage-speed-cloud"
+          ' <<< "$branches" >/dev/null
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - name: Verify source checkout
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+        run: test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Prepare hosted Android SDK and Gradle
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install pinned API 37 build tools
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null
+          test -x "$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Check out pinned Web sources
+        uses: actions/checkout@v7
+        with:
+          repository: OrekiDawson/AD-Oreki-Edition-Web
+          ref: ${{ vars.OREKI_WEB_REF }}
+          path: web/AD-Oreki-Edition
+          persist-credentials: false
+      - name: Verify pinned Web checkout
+        env:
+          WEB_REF: ${{ vars.OREKI_WEB_REF }}
+        run: |
+          set -euo pipefail
+          [[ "$WEB_REF" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C web/AD-Oreki-Edition rev-parse HEAD)" = "$WEB_REF"
+      - name: Download pinned private build resources
+        env:
+          BUNDLE_URL: ${{ vars.OREKI_BUILD_BUNDLE_URL }}
+          BUNDLE_SHA: ${{ vars.OREKI_BUILD_BUNDLE_SHA256 }}
+          BUNDLE_TOKEN: ${{ secrets.OREKI_BUILD_BUNDLE_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$BUNDLE_URL" =~ ^https:// ]]
+          [[ "$BUNDLE_SHA" =~ ^[0-9a-f]{64}$ ]]
+          test -n "$BUNDLE_TOKEN"
+          archive="$RUNNER_TEMP/oreki-build-inputs.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 1800 \
+            -H "Authorization: Bearer $BUNDLE_TOKEN" \
+            -H "Accept: application/octet-stream" \
+            --output "$archive" "$BUNDLE_URL"
+          printf '%s  %s\n' "$BUNDLE_SHA" "$archive" | sha256sum --check --status
+          python3 - "$archive" "$GITHUB_WORKSPACE/.oreki-private" <<'PY'
+          import pathlib, sys, tarfile
+          archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          root.mkdir(mode=0o700, parents=True, exist_ok=True)
+          with tarfile.open(archive, 'r:gz') as tar:
+              for member in tar:
+                  path = pathlib.PurePosixPath(member.name)
+                  if (path.is_absolute() or '..' in path.parts or not path.parts
+                          or path.parts[0] not in ('assets', 'baseline', 'legacy', 'gamejar')
+                          or not (member.isfile() or member.isdir())):
+                      raise SystemExit('FAIL: unsafe bundle entry')
+              tar.extractall(root, filter='data')
+          required = (
+              'assets/apktool.jar',
+              'assets/work-splits/mdpi_decoded_321/apktool.yml',
+              'baseline/current/apktool.yml',
+              'baseline/current/AndroidManifest.xml',
+              'baseline/current/res/values/public.xml',
+              'legacy/apktool.yml',
+              'gamejar/game-hybrid-sig.jar',
+          )
+          missing = [name for name in required if not (root / name).is_file()]
+          if missing:
+              raise SystemExit('FAIL: missing bundle entries: ' + ', '.join(missing))
+          PY
+          rm -f "$archive"
+      - name: Stage builder inputs and unsigned experiment declaration
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/.oreki-private"
+          mkdir -p tools baseline/tools/target/release work build/inputs build/asm-tools
+          install -m 0644 "$bundle/assets/apktool.jar" tools/apktool.jar
+          cargo build --release --offline --manifest-path baseline/tools/Cargo.toml
+          rsync -a "$bundle/assets/work-splits/" work/
+          ln -sfn "$bundle/baseline/current" build/inputs/base_decoded_321
+          ln -sfn "$GITHUB_WORKSPACE/source/work/mdpi_decoded_321" build/inputs/mdpi_decoded_321
+          rm -rf work/base_decoded
+          ln -sfn "$bundle/legacy" work/base_decoded
+          printf '%s\n' \
+            'oreki.allowUnsignedReleaseExperiment=true' \
+            > local.properties
+          target="$GITHUB_WORKSPACE/../web/AD-Oreki-Edition"
+          mkdir -p "$(dirname "$target")"
+          ln -sfn "$GITHUB_WORKSPACE/web/AD-Oreki-Edition" "$target"
+      - name: Verify input hashes before Gradle
+        working-directory: source
+        env:
+          GAME_JAR_SHA256: ${{ vars.OREKI_GAME_JAR_SHA256 }}
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/.oreki-private"
+          test "$(sha256sum "$bundle/gamejar/game-hybrid-sig.jar" | cut -d' ' -f1)" = "$GAME_JAR_SHA256"
+          test -s build/inputs/base_decoded_321/AndroidManifest.xml
+          test -s work/mdpi_decoded_321/res/values/public.xml
+          test -s work/base_decoded/res/values/public.xml
+          test -s tools/apktool.jar
+          test -s baseline/tools/target/release/baseline
+          python3 scripts/verify_tutorial_zh.py
+      - name: Prepare game jar fixes
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/.oreki-private"
+          bash ./gradlew --version --no-daemon >/dev/null
+          gradle_version="$(sed -nE 's@.*gradle-([0-9.]+)-(bin|all)\.zip.*@\1@p' gradle/wrapper/gradle-wrapper.properties)"
+          gradle_lib="$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists" -type d -path "*/gradle-$gradle_version/lib" -print -quit)"
+          test -n "$gradle_lib"
+          asm=( "$gradle_lib"/asm-[0-9]*.jar )
+          test "${#asm[@]}" -eq 1
+          asm_version="${asm[0]##*/asm-}"
+          asm_commons="$gradle_lib/asm-commons-$asm_version"
+          test -f "$asm_commons"
+          javac -cp "${asm[0]}:$asm_commons" -d build/asm-tools scripts/dexfix/r107/java/ShadowCtorFix.java
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          python3 scripts/agp/apply_jar_fixes.py \
+            --in-jar "$bundle/gamejar/game-hybrid-sig.jar" \
+            --out-jar build/inputs/game-final.jar \
+            --classes-dir build/asm-tools \
+            --asm-jar "${asm[0]}" --asm-commons-jar "$asm_commons" \
+            > "$GITHUB_WORKSPACE/evidence/jar-fixes.json"
+      - name: Generate full-game inputs
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bash ./gradlew :app:prepareFullGameInputs :app:verifyFullGameInputs \
+            --no-daemon --console=plain
+      - name: Build explicitly unsigned full-game experiment APK
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test -s build/inputs/game-final.jar
+          bash ./gradlew :app:assembleRelease --no-daemon --console=plain
+          apk="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$apk"
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          cp "$apk" "$GITHUB_WORKSPACE/evidence/r135-stage-candidate-unsigned.apk"
+          test -s build/agp-signing/release-signing-disposition.json
+          jq -e '.status == "unsigned-release-experiment-explicit"' \
+            build/agp-signing/release-signing-disposition.json >/dev/null
+          cp build/agp-signing/release-signing-disposition.json "$GITHUB_WORKSPACE/evidence/"
+      - name: Record exact build identity and artifact hashes
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          SOURCE_CI_RUN_ID: ${{ needs.validate.outputs.source_ci_run_id }}
+          WEB_REF: ${{ vars.OREKI_WEB_REF }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          root = pathlib.Path('evidence')
+          apk = root / 'r135-stage-candidate-unsigned.apk'
+          report = {
+              'schema': 1,
+              'source_sha': os.environ['SOURCE_SHA'],
+              'source_ci_run_id': int(os.environ['SOURCE_CI_RUN_ID']),
+              'web_ref': os.environ['WEB_REF'],
+              'build_run_id': int(os.environ['GITHUB_RUN_ID']),
+              'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
+              'apk_bytes': apk.stat().st_size,
+              'signing': 'unsigned-release-experiment-explicit',
+              'delivery_eligible': False,
+              'release_eligible': False,
+              'purpose': 'hosted non-publish build only',
+          }
+          (root / 'candidate-identity.json').write_text(json.dumps(report, indent=2) + '\n')
+          print(json.dumps(report, indent=2))
+          PY
+      - name: Create ephemeral test signing key and sign inside trusted job
+        working-directory: source
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir="$RUNNER_TEMP/r135-stage-test-key"
+          mkdir -p "$keydir"
+          keytool -genkeypair -noprompt             -keystore "$keydir/test.jks" -storepass pace-test-only             -keypass pace-test-only -alias pace-test             -keyalg RSA -keysize 4096 -validity 1             -dname 'CN=R135 Stage Test Only, O=Local Ephemeral' >/dev/null 2>&1
+          apk="$GITHUB_WORKSPACE/evidence/r135-stage-candidate-unsigned.apk"
+          signed="$GITHUB_WORKSPACE/evidence/r135-stage-candidate-test-signed.apk"
+          "$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner" sign             --ks "$keydir/test.jks" --ks-pass pass:pace-test-only             --key-pass pass:pace-test-only --ks-key-alias pace-test             --v1-signing-enabled false --v2-signing-enabled false             --v3-signing-enabled true --v4-signing-enabled false             --out "$signed" "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$signed"             > "$GITHUB_WORKSPACE/evidence/test-signature.txt"
+          rm -f "$apk" "$keydir/test.jks"
+          python3 - "$GITHUB_WORKSPACE/evidence" <<'PY'
+          import hashlib, json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          apk = root / 'r135-stage-candidate-test-signed.apk'
+          report = json.loads((root / 'candidate-identity.json').read_text())
+          report.update({
+              'apk_sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
+              'apk_bytes': apk.stat().st_size,
+              'signing': 'ephemeral-v3-test-only',
+              'distribution_eligible': False,
+          })
+          (root / 'candidate-identity.json').write_text(json.dumps(report, indent=2) + '\n')
+          PY
+      - name: Upload build identity only
+        uses: actions/upload-artifact@v7
+        with:
+          name: r135-stage-build-identity
+          path: |
+            evidence/candidate-identity.json
+            evidence/jar-fixes.json
+            evidence/release-signing-disposition.json
+            evidence/test-signature.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove ephemeral APK and signing material
+        if: always()
+        run: rm -rf evidence "$RUNNER_TEMP/r135-stage-test-key"
