@@ -753,7 +753,7 @@ def validate_level2(doc: dict, allow_draft: bool = False) -> None:
         if allow_draft and c.get("draft") is not False:
             continue
         goal = "9e15"
-        target_text = re.compile(r"(?<![0-9A-Za-z_.])1e9e15(?![0-9A-Za-z_.])")
+        target_text = re.compile(r"(?<![0-9A-Za-z_.])1e9e15(?![0-9A-Za-z_]|\.[0-9])")
         numbers = {item.get("label"): item.get("value", "") for item in c.get("numbers") or []}
         criterion = numbers.get("终局判据", "")
         target = numbers.get("终局目标", "")
