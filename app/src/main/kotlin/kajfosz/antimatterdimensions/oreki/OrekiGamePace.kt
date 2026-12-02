@@ -45,7 +45,7 @@ object OrekiGamePace {
         if (player == null) null
         else if (player.P().compareTo(0) > 0) POST_REALITY_SPEED
         else {
-            // 3.21 x() reads eternities, which has been observed as 11 on a fresh save.
+            // 3.21 x() reads eternities; older MOD saves have carried a spurious 11.
             // EP, actual resets and purchased upgrades are the existing R94 evidence instead.
             val points = GameApi.compareToDouble(GameApi.eternityPointsValue(), 0.0)
             val resets = (GameApi.bigEternitiesValue() as? Number)?.toLong()
