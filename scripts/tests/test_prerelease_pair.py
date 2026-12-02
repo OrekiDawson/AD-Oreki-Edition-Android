@@ -58,6 +58,17 @@ class PairTests(unittest.TestCase):
             inspect.assert_not_called()
             upload.assert_not_called()
 
+    def test_archive_only_is_not_blocked_by_delivery_gate(self):
+        argv = ['publish_four_channels.py', '--archive-only', '--no-promote', '--apk', '/synthetic.apk',
+                '--version', '3.21.0', '--only', 'gdrive', '--manifest', '/synthetic.json',
+                '--github-target', 'a' * 40]
+        with mock.patch.object(sys, 'argv', argv), \
+             mock.patch.object(publisher, 'inspect_apk', return_value={'sha256': self.sha}), \
+             mock.patch.object(publisher, 'verify_manifest', return_value={}), \
+             mock.patch.object(publisher, 'archive_only', return_value=0) as archive:
+            self.assertEqual(publisher.main(), 0)
+            archive.assert_called_once()
+
     def test_failure_receipt_never_claims_delivery(self):
         metadata = {'sha256': self.sha, 'candidate_run_id': 11, 'source_sha': 'a'*40, 'versionName': '3.21.0'}
         args = dict(run_id=13, candidate_id=11, verification_id=12, apk_sha256=self.sha,

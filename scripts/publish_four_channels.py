@@ -1234,7 +1234,7 @@ def main() -> int:
     if not VERSION_RE.fullmatch(args.version):
         raise RuntimeError("--version 必须是数字版本号，例如 3.21.0；不能使用 R96 任务编号")
 
-    if args.no_promote and not args.dry_run:
+    if args.no_promote and not args.dry_run and not args.archive_only:
         raise RuntimeError("BLOCKED: pre-release component lacks verified APK/idsig pair transfer; use the gated workflow")
 
     apk = Path(args.apk).expanduser().resolve()
