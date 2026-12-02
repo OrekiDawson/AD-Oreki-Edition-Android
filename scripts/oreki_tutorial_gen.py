@@ -753,7 +753,7 @@ def validate_level2(doc: dict, allow_draft: bool = False) -> None:
         if allow_draft and c.get("draft") is not False:
             continue
         goal = "9e15"
-        target_text = "10^(9e15)"
+        target_text = "1e9e15"
         numbers = {item.get("label"): item.get("value", "") for item in c.get("numbers") or []}
         criterion = numbers.get("终局判据", "")
         target = numbers.get("终局目标", "")
@@ -765,7 +765,9 @@ def validate_level2(doc: dict, allow_draft: bool = False) -> None:
             ("(log10(log10(A+1)+1)−8.7)/(log10(9e15)−8.7)" in criterion and target_text in criterion,
              "终局公式或目标错误"),
             ("设 A 为佩勒累计反物质" in criterion, "终局判据的 A 定义错误"),
-            (goal in target and "8.7" in target, "终局目标数值错误"),
+            ({goal, "8.7"}.issubset(set(re.findall(
+                r"(?<![\w.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])", target
+            ))), "终局目标数值错误"),
             (target_text in (c.get("done") or "") and len(end_row) > 1 and target_text in end_row[1],
              "完成条件或表格目标错误"),
             ("1e1000" not in json.dumps(c, ensure_ascii=False).lower(), "存在旧终局目标"),
