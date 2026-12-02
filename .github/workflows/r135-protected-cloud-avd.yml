@@ -65,6 +65,7 @@ jobs:
     env:
       SOURCE_SHA: ${{ inputs.pr_head_sha || 'a2c872416032a0d1aa09094840cbd0f7e9431ebd' }}
       WEB_SHA: ${{ inputs.web_sha || '4c69d063a05622cfe2bbe5edaa00c6ccc374d2d9' }}
+      PR_NUMBER: ${{ inputs.pr_number }}
       OREKI_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/baseline/current
       OREKI_LEGACY_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/legacy
       OREKI_RUNNER_ASSETS: ${{ github.workspace }}/.oreki-private/assets
@@ -295,7 +296,7 @@ jobs:
         if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
         set -euo pipefail
         python3 scripts/oreki_tutorial_gen.py
-        if [[ -n "${{ inputs.pr_number }}" ]]; then
+        if [[ -n "$PR_NUMBER" ]]; then
           git diff --exit-code -- scripts/payload/assets/oreki_tutorial.txt
         else
           printf '%s  %s\n' ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e scripts/payload/assets/oreki_tutorial.txt | sha256sum --check
@@ -431,7 +432,7 @@ jobs:
         test -s "$apk"
         mkdir -p "$GITHUB_WORKSPACE/evidence"
         cp "$apk" "$GITHUB_WORKSPACE/evidence/r135-observation-debug.apk"
-        jq -n --arg sha "$(sha256sum "$apk" | cut -d' ' -f1)" --arg run "$GITHUB_RUN_ID" --arg source "$SOURCE_SHA" --arg web "$WEB_SHA" --arg pr "${{ inputs.pr_number }}" --arg tutorial "$(sha256sum scripts/payload/assets/oreki_tutorial.txt | cut -d' ' -f1)" '{base_source_sha:$source,web_sha:$web,run_id:$run,debug_apk_sha256:$sha,experiment:(if $pr == "" then "m01-original-baseline-overlay" else "pr-head-debug-no-overlay" end),tutorial_sha256:$tutorial,overlay_sha256:(if $pr == "" then "1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8" else null end),release_eligible:false}' > "$GITHUB_WORKSPACE/evidence/candidate-identity.json"
+        jq -n --arg sha "$(sha256sum "$apk" | cut -d' ' -f1)" --arg run "$GITHUB_RUN_ID" --arg source "$SOURCE_SHA" --arg web "$WEB_SHA" --arg pr "$PR_NUMBER" --arg tutorial "$(sha256sum scripts/payload/assets/oreki_tutorial.txt | cut -d' ' -f1)" '{base_source_sha:$source,web_sha:$web,run_id:$run,debug_apk_sha256:$sha,experiment:(if $pr == "" then "m01-original-baseline-overlay" else "pr-head-debug-no-overlay" end),tutorial_sha256:$tutorial,overlay_sha256:(if $pr == "" then "1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8" else null end),release_eligible:false}' > "$GITHUB_WORKSPACE/evidence/candidate-identity.json"
 
         R135_PRIVATE_STEP
         then
