@@ -68,6 +68,40 @@ class PairStorageTests(unittest.TestCase):
         result = self.run_pair(FaultStore(str(self.remote), p.IDSIG_NAME, True))
         self.assertEqual((result['status'], result['recovery']), ('FAIL', 'FAILED'))
         self.assertEqual((self.remote / ('.oreki-' + self.tx + '-old-' + p.APK_NAME)).read_bytes(), b'old apk')
+    def test_later_copy_corrupts_first_file_and_is_detected(self):
+        self.old()
+        class CorruptFirst(p.RcloneStore):
+            def copy(inner, source, target):
+                super().copy(source, target)
+                if '-new-' in source and target == p.IDSIG_NAME:
+                    (self.remote / p.APK_NAME).write_bytes(b'corrupted later')
+        result = self.run_pair(CorruptFirst(str(self.remote)))
+        self.assertEqual((result['status'], result['recovery']), ('FAIL', 'RESTORED'))
+        self.assertEqual((self.remote / p.APK_NAME).read_bytes(), b'old apk')
+        self.assertEqual((self.remote / p.IDSIG_NAME).read_bytes(), b'old idsig')
+
+    def test_later_restore_corrupts_first_and_is_reported_failed(self):
+        self.old()
+        class CorruptRecovery(FaultStore):
+            def copy(inner, source, target):
+                super().copy(source, target)
+                if '-old-' in source and target == p.IDSIG_NAME:
+                    (self.remote / p.APK_NAME).write_bytes(b'corrupt recovery')
+        result = self.run_pair(CorruptRecovery(str(self.remote), p.IDSIG_NAME))
+        self.assertEqual((result['status'], result['recovery']), ('FAIL', 'FAILED'))
+
+    def test_timeout_after_mutation_never_claims_confirmed_recovery(self):
+        self.old()
+        class TimeoutStore(p.RcloneStore):
+            def copy(inner, source, target):
+                super().copy(source, target)
+                if '-new-' in source and target == p.APK_NAME:
+                    raise p.UncertainStorageError('synthetic timeout after mutation')
+        result = self.run_pair(TimeoutStore(str(self.remote)))
+        self.assertEqual((result['status'], result['recovery']), ('FAIL', 'UNCONFIRMED'))
+        self.assertEqual((self.remote / p.APK_NAME).read_bytes(), b'old apk')
+        self.assertEqual((self.remote / p.IDSIG_NAME).read_bytes(), b'old idsig')
+
     def test_bad_candidate_or_incomplete_old_pair_never_overwrites(self):
         self.old()
         result = self.run_pair(p.RcloneStore(str(self.remote)), '0' * 64)

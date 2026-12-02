@@ -13,3 +13,6 @@ must be demonstrated on authorized isolated OneDrive and Google Drive storage be
 production use. A failed recovery requires operator intervention; retained old objects
 must not be deleted until recovery is confirmed. No remote SHA claim is made without
 full content readback. Backups/staging require an approved retention and cleanup policy.
+
+A timed-out operation may still finish remotely; even if recovery reads match, its
+receipt is UNCONFIRMED and needs later reconciliation, never RESTORED.

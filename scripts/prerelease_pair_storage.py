@@ -15,6 +15,10 @@ IDSIG_NAME = APK_NAME + '.idsig'
 class StorageError(RuntimeError):
     pass
 
+class UncertainStorageError(StorageError):
+    """A timed-out mutation may still complete remotely after local recovery."""
+    pass
+
 class RcloneStore:
     def __init__(self, directory):
         self.directory = directory.rstrip('/')
@@ -30,8 +34,10 @@ class RcloneStore:
         try:
             return subprocess.run(['rclone', *args], stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, check=True, timeout=300).stdout
+        except subprocess.TimeoutExpired as exc:
+            raise UncertainStorageError('rclone operation timed out') from exc
         except (OSError, subprocess.SubprocessError) as exc:
-            raise StorageError('rclone operation failed or timed out') from exc
+            raise StorageError('rclone operation failed') from exc
 
     def names(self):
         entries = json.loads(self._run('lsjson', self.directory, '--files-only'))
@@ -97,9 +103,12 @@ def replace_pair(store, apk, idsig, apk_sha, idsig_sha, transaction):
             store.copy(source, dest)
             if store.digest(dest) != digest:
                 raise StorageError('fixed path readback mismatch')
+        if tuple(store.digest(name) for name in targets) != expected:
+            raise StorageError('final pair readback mismatch')
         result.update(status='PASS', phase='complete')
-    except (StorageError, OSError, ValueError, KeyError, TypeError):
+    except (StorageError, OSError, ValueError, KeyError, TypeError) as exc:
         result['status'] = 'FAIL'
+        uncertain = isinstance(exc, UncertainStorageError)
         if replacing:
             try:
                 if old:
@@ -114,7 +123,9 @@ def replace_pair(store, apk, idsig, apk_sha, idsig_sha, transaction):
                             store.remove(name)
                     if any(name in store.names() for name in targets):
                         raise StorageError('recovery deletion failed')
-                result['recovery'] = 'RESTORED'
+                if old and tuple(store.digest(name) for name in targets) != old:
+                    raise StorageError('final recovery pair readback mismatch')
+                result['recovery'] = 'UNCONFIRMED' if uncertain else 'RESTORED'
             except (StorageError, OSError, ValueError, KeyError, TypeError):
                 result['recovery'] = 'FAILED'
     return result
