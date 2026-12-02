@@ -50,7 +50,7 @@ jobs:
         jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$sha" '.state == "open" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $sha' <<< "$pr" >/dev/null || { echo "::error::PR is closed, cross-repository, or head changed"; exit 1; }
         echo "Verified open same-repository PR #$number at $sha; no proprietary inputs used."
   build-and-avd:
-    if: github.repository == 'OrekiDawson/AD-Oreki-Edition-Android' && github.ref == 'refs/heads/main'
+    if: github.repository == 'OrekiDawson/AD-Oreki-Edition-Android' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.pr_number == ''
     runs-on: ubuntu-latest
     environment: android-signing
     timeout-minutes: 120
