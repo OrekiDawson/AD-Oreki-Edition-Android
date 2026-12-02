@@ -760,7 +760,7 @@ def validate_level2(doc: dict, allow_draft: bool = False) -> None:
         end_row = next((row for row in (c.get("table") or {}).get("rows", [])
                         if row and row[0] == "终局"), [])
         checks = (
-            (goal in (c.get("stageGoal") or ""), "阶段目标缺少原版指数"),
+            (goal in (c.get("stageGoal") or "") and target_text.search(c.get("stageGoal") or ""), "阶段目标缺少原版目标或指数"),
             (any(target_text.search(step.get("text") or "") for step in c.get("steps") or []), "步骤缺少原版目标"),
             ("(log10(log10(A+1)+1)−8.7)/(log10(9e15)−8.7)" in criterion and target_text.search(criterion),
              "终局公式或目标错误"),
