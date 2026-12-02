@@ -1,0 +1,38 @@
+name: Verify scoped same-repository AGP receipt
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Same-repository PR number
+        required: true
+        type: string
+      build_run_id:
+        description: Completed protected build run ID
+        required: true
+        type: string
+      web_sha:
+        description: Expected Web source commit used by the build
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out reviewed verifier from main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head and scoped build evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          WEB_SHA: ${{ inputs.web_sha }}
+        run: python3 -B .github/scripts/获取可信AGP回执.py
