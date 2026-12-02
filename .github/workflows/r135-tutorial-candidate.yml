@@ -17,14 +17,14 @@ jobs:
     - uses: actions/checkout@v7
       with:
         repository: OrekiDawson/AD-Oreki-Edition-Web
-        ref: a4f25bc44c98d9209e50490f8c150d095aeae2fc
+        ref: f8062a6b6b3029fa9651ca5e9f6adfad4dac23ac
         path: web/AD-Oreki-Edition
         persist-credentials: false
     - name: Generate and verify candidate tutorial
       run: |
         set -euo pipefail
         test "$(git -C source rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
-        test "$(git -C web/AD-Oreki-Edition rev-parse HEAD)" = a4f25bc44c98d9209e50490f8c150d095aeae2fc
+        test "$(git -C web/AD-Oreki-Edition rev-parse HEAD)" = f8062a6b6b3029fa9651ca5e9f6adfad4dac23ac
         mkdir -p "$GITHUB_WORKSPACE/../web"
         ln -s "$GITHUB_WORKSPACE/web/AD-Oreki-Edition" "$GITHUB_WORKSPACE/../web/AD-Oreki-Edition"
         cd source
@@ -77,7 +77,7 @@ jobs:
         sha256sum scripts/payload/assets/oreki_tutorial.txt
     - uses: actions/upload-artifact@v4
       with:
-        name: 教程候选-Web-a4f25bc
+        name: 教程候选-Web-f8062a6
         path: source/scripts/payload/assets/oreki_tutorial.txt
         if-no-files-found: error
         retention-days: 1
