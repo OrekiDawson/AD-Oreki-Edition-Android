@@ -15,7 +15,7 @@ class InputError(RuntimeError):
 def fetch(destination, object_spec, config_b64, expected_sha, execute=subprocess.run):
     if not re.fullmatch(r'[0-9a-f]{64}', expected_sha or ''):
         raise InputError('missing pinned input digest')
-    if not isinstance(object_spec, str) or not re.fullmatch(r'[A-Za-z0-9_-]+:[A-Za-z0-9_./ -]+', object_spec):
+    if not isinstance(object_spec, str) or not re.fullmatch(r'[A-Za-z0-9_-]+:[^\x00-\x1f\x7f]+', object_spec):
         raise InputError('invalid protected storage object')
     remote, relative = object_spec.split(':', 1)
     if not relative or relative.startswith('/') or '..' in PurePosixPath(relative).parts:

@@ -28,6 +28,9 @@ class InputTests(unittest.TestCase):
         self.call()
         self.assertEqual(self.dest.read_bytes(), self.data)
         self.assertEqual(list(self.root.iterdir()), [self.dest])
+    def test_unicode_storage_object_is_supported(self):
+        self.call(obj='vault:构建输入/bundle.tar.gz')
+        self.assertEqual(self.dest.read_bytes(), self.data)
     def test_hash_mismatch_deletes_bundle_and_config(self):
         with self.assertRaises(f.InputError): self.call(sha='a'*64)
         self.assertEqual(list(self.root.iterdir()), [])
