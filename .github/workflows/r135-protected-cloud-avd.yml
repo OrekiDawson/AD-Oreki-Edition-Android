@@ -208,30 +208,31 @@ jobs:
         archive="$RUNNER_TEMP/oreki-build-inputs.tar.gz"
         python3 "$GITHUB_WORKSPACE/trusted-workflow/scripts/fetch_build_bundle.py"
         python3 - "$archive" "$GITHUB_WORKSPACE/.oreki-private" <<'PY'
-        import pathlib, shutil, sys, tarfile
+        import pathlib, shutil, sys, tarfile, tempfile
         archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        limit = min(20 * 1024**3, shutil.disk_usage(root).free // 2)
-        total = count = 0
-        with tarfile.open(archive, 'r|gz') as tar:
-            while (member := tar.next()) is not None:
-                count += 1
-                if count > 500000:
-                    raise SystemExit('FAIL: excessive build input bundle entries')
-                path = pathlib.PurePosixPath(member.name)
-                if (path.is_absolute() or '..' in path.parts or not path.parts
-                        or path.parts[0] not in ('assets', 'baseline', 'legacy', 'gamejar')
-                        or not (member.isfile() or member.isdir()) or member.size < 0):
-                    raise SystemExit('FAIL: unsafe bundle entry; only regular files and directories permitted')
-                total += member.size
-                if total > limit:
-                    raise SystemExit('FAIL: excessive unpacked build input bundle size')
-                tar.members.clear()
-        with tarfile.open(archive, 'r|gz') as tar:
-            while (member := tar.next()) is not None:
-                tar.extract(member, root, filter='data')
-                tar.members.clear()
-        for relative in ('assets/apktool.jar',
+        if root.exists() or root.is_symlink():
+            raise SystemExit('FAIL: build input destination already exists')
+        limit = min(20 * 1024**3, shutil.disk_usage(root.parent).free // 2)
+        with tempfile.TemporaryDirectory(prefix='.oreki-staging-', dir=root.parent) as staging:
+            stage = pathlib.Path(staging) / 'inputs'
+            stage.mkdir(mode=0o700)
+            total = count = 0
+            with tarfile.open(archive, 'r|gz') as tar:
+                while (member := tar.next()) is not None:
+                    count += 1
+                    if count > 500000:
+                        raise SystemExit('FAIL: excessive build input bundle entries')
+                    path = pathlib.PurePosixPath(member.name)
+                    if (path.is_absolute() or '..' in path.parts or not path.parts
+                            or path.parts[0] not in ('assets', 'baseline', 'legacy', 'gamejar')
+                            or not (member.isfile() or member.isdir()) or member.size < 0):
+                        raise SystemExit('FAIL: unsafe bundle entry; only regular files and directories permitted')
+                    total += member.size
+                    if total > limit:
+                        raise SystemExit('FAIL: excessive unpacked build input bundle size')
+                    tar.extract(member, stage, filter='data')
+                    tar.members.clear()
+            for relative in ('assets/apktool.jar',
                          'assets/work-splits/mdpi_decoded_321/apktool.yml',
                          'baseline/current/apktool.yml',
                          'baseline/current/AndroidManifest.xml',
@@ -240,8 +241,9 @@ jobs:
                          'legacy/apktool.yml',
                          'gamejar/game-hybrid-sig.jar',
                          'gamejar/m01-baseline.kt'):
-            if not (root / relative).is_file():
-                raise SystemExit('FAIL: missing pinned build resource ' + relative)
+                if not (stage / relative).is_file():
+                    raise SystemExit('FAIL: missing pinned build resource ' + relative)
+            stage.rename(root)
         print('PASS: sha256-pinned private build resource bundle extracted safely')
         PY
         rm -f "$archive"
