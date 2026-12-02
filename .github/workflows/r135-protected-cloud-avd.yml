@@ -24,7 +24,7 @@ name: R135 Android protected cloud build and AVD
 permissions:
   contents: read
 concurrency:
-  group: r135-protected-cloud-avd
+  group: r135-protected-cloud-avd-${{ github.event_name }}
   cancel-in-progress: false
 jobs:
   verify-pr-identity:
@@ -85,11 +85,15 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         PR_NUMBER: ${{ inputs.pr_number }}
+        APPROVED_PR_NUMBER: ${{ vars.OREKI_APPROVED_PR_NUMBER }}
+        APPROVED_SOURCE_SHA: ${{ vars.OREKI_APPROVED_PR_SHA }}
+        APPROVED_WEB_SHA: ${{ vars.OREKI_APPROVED_WEB_SHA }}
       run: |
         set -euo pipefail
         [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$WEB_SHA" =~ ^[0-9a-f]{40}$ ]]
         if [[ -n "$PR_NUMBER" ]]; then
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$PR_NUMBER" == "$APPROVED_PR_NUMBER" && "$SOURCE_SHA" == "$APPROVED_SOURCE_SHA" && "$WEB_SHA" == "$APPROVED_WEB_SHA" ]] || { echo '::error::PR and Web commits lack explicit environment authorization'; exit 1; }
           pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
           jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$SOURCE_SHA" '.state == "open" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $sha' <<< "$pr" >/dev/null
           web_main="$(gh api repos/OrekiDawson/AD-Oreki-Edition-Web/commits/main --jq .sha)"
@@ -204,21 +208,29 @@ jobs:
         archive="$RUNNER_TEMP/oreki-build-inputs.tar.gz"
         python3 "$GITHUB_WORKSPACE/trusted-workflow/scripts/fetch_build_bundle.py"
         python3 - "$archive" "$GITHUB_WORKSPACE/.oreki-private" <<'PY'
-        import pathlib, sys, tarfile
+        import pathlib, shutil, sys, tarfile
         archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tarfile.open(archive, 'r:gz') as tar:
-            names = []
-            for member in tar:
+        limit = min(20 * 1024**3, shutil.disk_usage(root).free // 2)
+        total = count = 0
+        with tarfile.open(archive, 'r|gz') as tar:
+            while (member := tar.next()) is not None:
+                count += 1
+                if count > 500000:
+                    raise SystemExit('FAIL: excessive build input bundle entries')
                 path = pathlib.PurePosixPath(member.name)
                 if (path.is_absolute() or '..' in path.parts or not path.parts
                         or path.parts[0] not in ('assets', 'baseline', 'legacy', 'gamejar')
-                        or not (member.isfile() or member.isdir())):
+                        or not (member.isfile() or member.isdir()) or member.size < 0):
                     raise SystemExit('FAIL: unsafe bundle entry; only regular files and directories permitted')
-                names.append(member.name)
-            if len(names) > 500000:
-                raise SystemExit('FAIL: excessive build input bundle entries')
-            tar.extractall(root, filter='data')
+                total += member.size
+                if total > limit:
+                    raise SystemExit('FAIL: excessive unpacked build input bundle size')
+                tar.members.clear()
+        with tarfile.open(archive, 'r|gz') as tar:
+            while (member := tar.next()) is not None:
+                tar.extract(member, root, filter='data')
+                tar.members.clear()
         for relative in ('assets/apktool.jar',
                          'assets/work-splits/mdpi_decoded_321/apktool.yml',
                          'baseline/current/apktool.yml',
@@ -469,33 +481,8 @@ jobs:
           echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
           exit 1
         fi
-    - name: Emit scoped debug experiment receipt
-      if: inputs.pr_number == ''
-      run: |
-        set -euo pipefail
-        python3 "$GITHUB_WORKSPACE/trusted-workflow/.github/scripts/实验AGP回执.py" \
-          evidence/candidate-identity.json evidence/r135-observation-debug.apk "$GITHUB_RUN_ID" \
-          "$RUNNER_TEMP/r135-experiment-receipt.json"
-        echo "Debug experiment receipt (not a release or required AGP check):"
-        cat "$RUNNER_TEMP/r135-experiment-receipt.json"
-        rm -f "$RUNNER_TEMP/r135-experiment-receipt.json"
-    - name: Emit scoped PR-head AGP receipt
-      if: inputs.pr_number != ''
-      run: |
-        set -euo pipefail
-        umask 077
-        mkdir "$RUNNER_TEMP/agp-receipt"
-        python3 "$GITHUB_WORKSPACE/trusted-workflow/.github/scripts/pr_head_debug_receipt.py" \
-          evidence/candidate-identity.json evidence/r135-observation-debug.apk "$GITHUB_RUN_ID" \
-          "$SOURCE_SHA" "$WEB_SHA" "$RUNNER_TEMP/agp-receipt/agp-receipt.json"
-    - name: Upload sanitized PR-head AGP receipt
-      if: inputs.pr_number != ''
-      uses: actions/upload-artifact@v7
-      with:
-        name: sanitized-agp-receipt
-        path: ${{ runner.temp }}/agp-receipt/agp-receipt.json
-        if-no-files-found: error
-        retention-days: 7
+    # PR code and private inputs shared this runner. Do not publish a receipt
+    # until an isolated verifier and protected transport are available.
     - name: Free ephemeral build inputs before API 37 AVD
       run: |
         set -euo pipefail
@@ -710,7 +697,11 @@ jobs:
             read -r action x y label <<< "$target"
             echo "UI action: $action from observed UI or screenshot text bounds"
             adb -s "$serial" shell input tap "$x" "$y"
-            if [[ "$action" == purchase ]]; then purchased=true; break; fi
+            if [[ "$action" == purchase ]]; then
+              adb -s "$serial" logcat -c
+              purchased=true
+              break
+            fi
           fi
           sleep 5
         done
@@ -723,7 +714,7 @@ jobs:
         sleep 35
         adb -s "$serial" exec-out screencap -p > evidence/purchase-after.png
         adb -s "$serial" logcat -d -s 'OREKI_CLOUD_SAMPLE:I' '*:S' > "$RUNNER_TEMP/pace-samples.log"
-        python3 - "$RUNNER_TEMP/pace-samples.log" evidence/pace-samples.json <<'PYPROBE'
+        python3 - "$RUNNER_TEMP/pace-samples.log" evidence/设备短测-tick采样.json <<'PYPROBE'
         import json, os, re, sys
         samples=[]
         for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
@@ -750,8 +741,8 @@ jobs:
     - name: Report bounded non-sensitive device result
       run: |
         set -euo pipefail
-        test -s evidence/pace-samples.json
-        count="$(jq -er '.samples | length' evidence/pace-samples.json)"
+        test -s evidence/设备短测-tick采样.json
+        count="$(jq -er '.samples | length' evidence/设备短测-tick采样.json)"
         test "$count" -ge 3
         printf 'Base Android: %s\nWeb source: %s\n' "$SOURCE_SHA" "$WEB_SHA"
         jq -r '"Experiment: " + .experiment + "; overlay: " + (.overlay_sha256 // "none")' evidence/candidate-identity.json
