@@ -8,6 +8,19 @@ import org.junit.Test;
 
 public class OrekiGamePaceTest {
     @Test
+    public void eternityNeedsSettlementEvidenceAndUnknownDoesNotInventAStage() {
+        assertEquals(Boolean.FALSE, OrekiGamePace.eternityStage(0, 0L, 0));
+        assertEquals(Boolean.TRUE, OrekiGamePace.eternityStage(1, 0L, 0));
+        assertEquals(Boolean.TRUE, OrekiGamePace.eternityStage(0, 1L, 0));
+        assertEquals(Boolean.TRUE, OrekiGamePace.eternityStage(0, 0L, 1));
+        assertEquals(Boolean.TRUE, OrekiGamePace.eternityStage(1, null, null));
+        assertNull(OrekiGamePace.eternityStage(null, 0L, 0));
+        assertNull(OrekiGamePace.eternityStage(0, null, 0));
+        assertNull(OrekiGamePace.eternityStage(0, 0L, null));
+        assertNull(OrekiGamePace.eternityStage(-1, 0L, 0));
+    }
+
+    @Test
     public void stageFollowsActualProgressAndResetPriority() {
         assertEquals(32.0, OrekiGamePace.stageTargetSpeed(false, false, false, false, false, false), 0.0);
         assertEquals(40.0, OrekiGamePace.stageTargetSpeed(false, false, false, false, true, false), 0.0);

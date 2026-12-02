@@ -3259,7 +3259,10 @@ internal object GameApi {
     }
 
     /** Break 升级位图基数（0 = 还没买过任何 Break 升级）。 */
-    fun bitSetCardinality(bits: Any?): Int = (call(mBitSetA(), bits) as? Int) ?: 0
+    fun bitSetCardinality(bits: Any?): Int = bitSetCardinalityOrNull(bits) ?: 0
+
+    /** 阶段判断需要区分空位图与无法读取。 */
+    fun bitSetCardinalityOrNull(bits: Any?): Int? = call(mBitSetA(), bits) as? Int
 
     private var mBitSetE: Method? = null
     private var mBitSetEResolved: Boolean = false

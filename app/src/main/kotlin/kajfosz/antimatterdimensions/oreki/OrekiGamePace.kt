@@ -44,19 +44,39 @@ object OrekiGamePace {
     private fun readStageSpeed(player: Player?): Double? = try {
         if (player == null) null
         else if (player.P().compareTo(0) > 0) POST_REALITY_SPEED
-        // x() is the eternity currency, including passive gains; f() counts actual resets.
-        else if (player.x().compareTo(0) > 0) POST_ETERNITY_SPEED
         else {
-            val broken = GameApi.isBrokenOrNull(player)
-            if (broken == true) POST_BREAK_SPEED
-            else if (broken == null) null
-            else if (player.C().compareTo(0) > 0) POST_INFINITY_SPEED
-            else stageTargetSpeed(false, false, false, false, player.u() > 0.0, player.A() > 0L)
+            // 3.21 x() reads eternities, which has been observed as 11 on a fresh save.
+            // EP, actual resets and purchased upgrades are the existing R94 evidence instead.
+            val points = GameApi.compareToDouble(GameApi.eternityPointsValue(), 0.0)
+            val resets = (GameApi.bigEternitiesValue() as? Number)?.toLong()
+            val bits = GameApi.eternityUpgradeBitsValue()
+            val upgrades = bits?.let { GameApi.bitSetCardinalityOrNull(it) }
+            val eternity = eternityStage(points, resets, upgrades)
+            if (eternity == null) null
+            else if (eternity) POST_ETERNITY_SPEED
+            else {
+                val broken = GameApi.isBrokenOrNull(player)
+                if (broken == true) POST_BREAK_SPEED
+                else if (broken == null) null
+                else if (player.C().compareTo(0) > 0) POST_INFINITY_SPEED
+                else stageTargetSpeed(false, false, false, false, player.u() > 0.0, player.A() > 0L)
+            }
         }
     } catch (_: Exception) {
         null
     } catch (_: LinkageError) {
         null
+    }
+
+    /** A positive settlement signal wins; incomplete zero-state reads must retain the last speed. */
+    @JvmStatic
+    fun eternityStage(points: Int?, resets: Long?, upgrades: Int?): Boolean? = when {
+        points != null && points > 0 -> true
+        resets != null && resets > 0 -> true
+        upgrades != null && upgrades > 0 -> true
+        points == null || resets == null || upgrades == null -> null
+        points < 0 || resets < 0 || upgrades < 0 -> null
+        else -> false
     }
 
     /**
