@@ -1,0 +1,39 @@
+name: R135 tutorial candidate generation
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  tutorial-candidate:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 335
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        path: source
+        persist-credentials: false
+    - uses: actions/checkout@v7
+      with:
+        repository: OrekiDawson/AD-Oreki-Edition-Web
+        ref: 9008d9df07b12217b3cd8dc192f95f505f7be5e2
+        path: web/AD-Oreki-Edition
+        persist-credentials: false
+    - name: Generate and verify candidate tutorial
+      run: |
+        set -euo pipefail
+        test "$(git -C source rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+        test "$(git -C web/AD-Oreki-Edition rev-parse HEAD)" = 9008d9df07b12217b3cd8dc192f95f505f7be5e2
+        mkdir -p "$GITHUB_WORKSPACE/../web"
+        ln -s "$GITHUB_WORKSPACE/web/AD-Oreki-Edition" "$GITHUB_WORKSPACE/../web/AD-Oreki-Edition"
+        cd source
+        python3 scripts/oreki_tutorial_gen.py
+        python3 scripts/verify_tutorial_zh.py
+        sha256sum scripts/payload/assets/oreki_tutorial.txt
+    - uses: actions/upload-artifact@v4
+      with:
+        name: tutorial-candidate-web-9008d9df
+        path: source/scripts/payload/assets/oreki_tutorial.txt
+        if-no-files-found: error
+        retention-days: 1
