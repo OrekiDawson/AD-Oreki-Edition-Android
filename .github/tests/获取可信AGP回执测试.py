@@ -31,7 +31,9 @@ class FakeAPI:
         self.pr_calls = 0
         self.partial = False
         self.published = []
+        self.checks = []
         self.producer_ancestor = True
+        self.ancestry_calls = []
         self.branch_calls = 0
         self.branch_change_after = None
     def json(self, path):
@@ -55,9 +57,13 @@ class FakeAPI:
         assert path.endswith("/actions/artifacts/9/zip") and limit == 65536
         return self.archive
     def is_ancestor(self, producer, verifier):
+        self.ancestry_calls.append((producer, verifier))
         return self.producer_ancestor
-    def post_check(self, repo, head, run_id, policy_sha):
-        self.published.append((repo, head, run_id, policy_sha))
+    def receipt_checks(self, repo, head, identity):
+        return [c for c in self.checks if c["external_id"] == identity]
+    def post_check(self, repo, head, run_id, policy_sha, identity):
+        self.published.append((repo, head, run_id, policy_sha, identity))
+        self.checks.append({"external_id": identity, "head_sha": head, "status": "completed", "conclusion": "success"})
 
 
 def verify(api):
@@ -75,6 +81,7 @@ class APIContract(unittest.TestCase):
         api.branch["commit"]["sha"] = new_main
         result = fetch.verify_from_api(api, "owner/android", 12, 7, new_main, fixtures.WEB, [fixtures.WORKFLOW])
         self.assertEqual(result["source_sha"], fixtures.SOURCE)
+        self.assertEqual(api.ancestry_calls, [(fixtures.WORKFLOW, new_main)])
         api.producer_ancestor = False
         with self.assertRaises(ValueError):
             fetch.verify_from_api(api, "owner/android", 12, 7, new_main, fixtures.WEB, [fixtures.WORKFLOW])
@@ -83,7 +90,8 @@ class APIContract(unittest.TestCase):
     def test_publish_only_verified_head_and_reject_race(self):
         api = FakeAPI()
         fetch.verify_and_publish(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
-        self.assertEqual(api.published, [("owner/android", fixtures.SOURCE, 7, fixtures.WORKFLOW)])
+        identity = fetch.check_identity("owner/android", 12, fixtures.SOURCE, 7, fixtures.WORKFLOW)
+        self.assertEqual(api.published, [("owner/android", fixtures.SOURCE, 7, fixtures.WORKFLOW, identity)])
         api = FakeAPI(); original = api.json
         def changed_before_publish(path):
             result = original(path)
@@ -130,7 +138,7 @@ class APIContract(unittest.TestCase):
         opener = mock.Mock()
         opener.open.return_value = Response()
         with mock.patch.object(fetch.urllib.request, "build_opener", return_value=opener):
-            client.post_check("owner/android", fixtures.SOURCE, 7, fixtures.WORKFLOW)
+            client.post_check("owner/android", fixtures.SOURCE, 7, fixtures.WORKFLOW, "test-id")
         request = opener.open.call_args.args[0]
         import json
         data = json.loads(request.data)
@@ -138,20 +146,67 @@ class APIContract(unittest.TestCase):
         self.assertEqual(data["head_sha"], fixtures.SOURCE)
         self.assertEqual(data["name"], fetch.CHECK_NAME)
         self.assertEqual(data["conclusion"], "success")
+        self.assertEqual(data["external_id"], "test-id")
         self.assertIn(fixtures.WORKFLOW, data["output"]["summary"])
+
+    def test_repeat_and_lost_response_reuse_published_check(self):
+        api = FakeAPI()
+        args = (api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
+        original = api.post_check
+        def accepted_then_lost(*args):
+            original(*args)
+            raise OSError("response lost")
+        api.post_check = accepted_then_lost
+        with self.assertRaises(OSError): fetch.verify_and_publish(*args)
+        api.post_check = original
+        fetch.verify_and_publish(*args)
+        fetch.verify_and_publish(*args)
+        self.assertEqual(len(api.published), 1)
+
+    def test_consume_revalidates_policy_and_never_publishes(self):
+        api = FakeAPI()
+        args = (api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
+        with self.assertRaises(ValueError): fetch.verify_and_publish(*args, consume=True)
+        self.assertEqual(api.published, [])
+        fetch.verify_and_publish(*args)
+        fetch.verify_and_publish(*args, consume=True)
+        self.assertEqual(len(api.published), 1)
+        api.branch["commit"]["sha"] = "f" * 40
+        with self.assertRaises(ValueError): fetch.verify_and_publish(*args, consume=True)
+        new_args = (api, "owner/android", 12, 7, "f" * 40, fixtures.WEB, [])
+        with self.assertRaises(ValueError): fetch.verify_and_publish(*new_args, consume=True)
+        self.assertEqual(len(api.published), 1)
+
+    def test_ambiguous_existing_checks_fail_closed(self):
+        api = FakeAPI()
+        args = (api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
+        fetch.verify_and_publish(*args)
+        api.checks.append(copy.deepcopy(api.checks[0]))
+        with self.assertRaises(ValueError): fetch.verify_and_publish(*args)
+        self.assertEqual(len(api.published), 1)
+
+    def test_check_lookup_filters_identity_and_app_and_rejects_partial_page(self):
+        client = fetch.GitHub("synthetic-token")
+        wanted = {"name": fetch.CHECK_NAME, "external_id": "identity", "app": {"id": 15368}}
+        wrong_app = dict(wanted, app={"id": 1})
+        with mock.patch.object(client, "json", return_value={"total_count": 2, "check_runs": [wanted, wrong_app]}) as lookup:
+            self.assertEqual(client.receipt_checks("owner/android", fixtures.SOURCE, "identity"), [wanted])
+            self.assertIn("filter=all", lookup.call_args.args[0])
+        with mock.patch.object(client, "json", return_value={"total_count": 2, "check_runs": [wanted]}):
+            with self.assertRaises(ValueError): client.receipt_checks("owner/android", fixtures.SOURCE, "identity")
 
     def test_real_git_ancestry_with_large_unrelated_diff(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             def git(*args):
                 return subprocess.check_output(["git", "-C", directory, *args], stderr=subprocess.DEVNULL, text=True).strip()
             git("init", "-q")
-            path = Path(directory) / "unrelated.txt"
+            path = Path(directory) / "无关样本.txt"
             path.write_text("base\n")
-            git("add", "unrelated.txt")
+            git("add", path.name)
             git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
             old = git("rev-parse", "HEAD")
             path.write_text("large unrelated change\n" * 70000)
-            git("add", "unrelated.txt")
+            git("add", path.name)
             git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "new")
             new = git("rev-parse", "HEAD")
             cwd = os.getcwd()

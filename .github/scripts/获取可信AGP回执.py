@@ -4,11 +4,13 @@ Only call from a reviewed main-branch workflow. Success describes a debug build,
 not a release or device acceptance.
 """
 import importlib.util
+import hashlib
 import json
 import os
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -20,6 +22,7 @@ _producer_policy = importlib.util.module_from_spec(_policy_spec)
 _policy_spec.loader.exec_module(_producer_policy)
 WORKFLOW = ".github/workflows/r135-protected-cloud-avd.yml"
 CHECK_NAME = "Scoped AGP debug receipt (same repository)"
+GITHUB_ACTIONS_APP_ID = 15368
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -64,9 +67,31 @@ class GitHub:
             raise ValueError("cannot establish producer ancestry")
         return result.returncode == 0
 
-    def post_check(self, repo, head, run_id, policy_sha):
+    def receipt_checks(self, repo, head, identity):
+        matches = []
+        expected_total = None
+        for page in range(1, 11):
+            data = self.json("repos/" + repo + "/commits/" + head +
+                             "/check-runs?check_name=" + urllib.parse.quote(CHECK_NAME) +
+                             "&filter=all&per_page=100&page=" + str(page))
+            checks = data.get("check_runs")
+            total = data.get("total_count")
+            if not isinstance(checks, list) or type(total) is not int or total < 0:
+                raise ValueError("incomplete check listing")
+            if expected_total is None:
+                expected_total = total
+            if total != expected_total or len(checks) != min(100, max(0, total - (page - 1) * 100)):
+                raise ValueError("incomplete check listing")
+            matches.extend(c for c in checks if c.get("external_id") == identity and
+                           c.get("name") == CHECK_NAME and
+                           c.get("app", {}).get("id") == GITHUB_ACTIONS_APP_ID)
+            if page * 100 >= total:
+                return matches
+        raise ValueError("check listing exceeds limit")
+
+    def post_check(self, repo, head, run_id, policy_sha, identity):
         payload = json.dumps({"name": CHECK_NAME, "head_sha": head, "status": "completed",
-                              "conclusion": "success", "output": {
+                              "conclusion": "success", "external_id": identity, "output": {
                                   "title": "Scoped debug AGP receipt verified",
                                   "summary": "Same-repository debug AGP evidence verified for run " + str(run_id) +
                                              "; verifier policy main SHA " + policy_sha +
@@ -142,22 +167,39 @@ def verify_from_api(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted
     return result
 
 
-def verify_and_publish(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted_producers):
+def check_identity(repo, pr_number, head, run_id, verifier_sha):
+    data = json.dumps([repo, pr_number, head, run_id, verifier_sha], separators=(",", ":"))
+    return "scoped-agp-v1-" + hashlib.sha256(data.encode()).hexdigest()
+
+
+def verify_and_publish(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted_producers, consume=False):
     result = verify_from_api(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted_producers)
+    identity = check_identity(repo, pr_number, result["source_sha"], run_id, verifier_sha)
+    checks = api.receipt_checks(repo, result["source_sha"], identity)
+    if len(checks) > 1 or any(c.get("head_sha") != result["source_sha"] or
+                              c.get("status") != "completed" or c.get("conclusion") != "success"
+                              for c in checks):
+        raise ValueError("receipt check ambiguous or incomplete")
+    if consume and not checks:
+        raise ValueError("verified receipt check missing")
     # Publication always targets the verified SHA, never a newly fetched head.
     if checked_pr(api.json("repos/" + repo + "/pulls/" + str(pr_number)), repo, pr_number) != result["source_sha"]:
         raise ValueError("PR head changed before publication")
     if api.json("repos/" + repo + "/branches/main").get("commit", {}).get("sha") != verifier_sha:
         raise ValueError("trusted main changed before publication")
-    api.post_check(repo, result["source_sha"], run_id, verifier_sha)
+    if not checks:
+        api.post_check(repo, result["source_sha"], run_id, verifier_sha, identity)
     return result
 
 
 def main():
     try:
+        if os.environ.get("VERIFY_MODE") not in ("publish", "consume"):
+            raise ValueError("invalid verification mode")
         result = verify_and_publish(GitHub(os.environ.get("GH_TOKEN")), os.environ["GITHUB_REPOSITORY"],
                                     int(os.environ["PR_NUMBER"]), int(os.environ["BUILD_RUN_ID"]),
-                                    os.environ["GITHUB_SHA"], os.environ["WEB_SHA"], _producer_policy.PRODUCER_COMMITS)
+                                    os.environ["GITHUB_SHA"], os.environ["WEB_SHA"], _producer_policy.PRODUCER_COMMITS,
+                                    consume=os.environ.get("VERIFY_MODE") == "consume")
         print(json.dumps(result, sort_keys=True))
     except (ValueError, TypeError, KeyError, OSError, urllib.error.URLError, subprocess.TimeoutExpired):
         raise SystemExit("BLOCKED: trusted AGP evidence unavailable or identity mismatch") from None
