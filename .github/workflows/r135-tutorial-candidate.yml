@@ -1,0 +1,89 @@
+name: R135 tutorial candidate generation
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  tutorial-candidate:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 335
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        path: source
+        persist-credentials: false
+    - uses: actions/checkout@v7
+      with:
+        repository: OrekiDawson/AD-Oreki-Edition-Web
+        ref: f8062a6b6b3029fa9651ca5e9f6adfad4dac23ac
+        path: web/AD-Oreki-Edition
+        persist-credentials: false
+    - name: Generate and verify candidate tutorial
+      run: |
+        set -euo pipefail
+        test "$(git -C source rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+        test "$(git -C web/AD-Oreki-Edition rev-parse HEAD)" = f8062a6b6b3029fa9651ca5e9f6adfad4dac23ac
+        mkdir -p "$GITHUB_WORKSPACE/../web"
+        ln -s "$GITHUB_WORKSPACE/web/AD-Oreki-Edition" "$GITHUB_WORKSPACE/../web/AD-Oreki-Edition"
+        cd source
+        python3 scripts/oreki_tutorial_gen.py
+        python3 scripts/verify_tutorial_zh.py
+        python3 - <<'PY'
+        import copy, json, sys
+        sys.path.insert(0, "scripts")
+        import oreki_tutorial_gen as gen
+        doc = json.loads(gen.DEFAULT_JSON.read_text(encoding="utf-8"))
+        gen.validate_level2(doc)
+        punctuated = copy.deepcopy(doc)
+        chapter = next(c for c in punctuated["chapters"] if c.get("stageKey") == "doomed")
+        chapter["done"] = chapter["done"].replace("1e9e15", "1e9e15.")
+        gen.validate_level2(punctuated)
+        for mutation in ("formula", "variable", "old_goal", "done", "target", "done_prefix", "done_suffix", "table_prefix", "table_suffix", "done_decimal", "goal", "goal_exponent"):
+            changed = copy.deepcopy(doc)
+            ch = next(c for c in changed["chapters"] if c.get("stageKey") == "doomed")
+            criterion = next(n for n in ch["numbers"] if n["label"] == "终局判据")
+            if mutation == "formula":
+                criterion["value"] = criterion["value"].replace("log10(log10(A+1)+1)", "log10(A+1)")
+            elif mutation == "variable":
+                criterion["value"] = criterion["value"].replace("设 A 为佩勒累计反物质", "设 A 为当前反物质")
+            elif mutation == "old_goal":
+                ch["note"] = (ch.get("note") or "") + " 1e1000"
+            elif mutation == "goal":
+                ch["stageGoal"] = ch["stageGoal"].replace("1e9e15", "1e8e15")
+            elif mutation == "goal_exponent":
+                ch["stageGoal"] = ch["stageGoal"].replace("指数约为 9e15", "指数约为 8e15")
+            elif mutation == "done":
+                ch["done"] = ch["done"].replace("1e9e15", "1e8e15")
+            elif mutation.startswith("done_") or mutation.startswith("table_"):
+                bad = {"prefix": "11e9e15", "suffix": "1e9e150", "decimal": "1e9e15.0"}[mutation.rsplit("_", 1)[1]]
+                if mutation.startswith("done_"):
+                    ch["done"] = ch["done"].replace("1e9e15", bad)
+                else:
+                    row = next(row for row in ch["table"]["rows"] if row and row[0] == "终局")
+                    row[1] = row[1].replace("1e9e15", bad)
+            else:
+                target = next(n for n in ch["numbers"] if n["label"] == "终局目标")
+                target["value"] = target["value"].replace("9e15", "19e15")
+            try:
+                gen.validate_level2(changed)
+            except gen.TutorialContentError as error:
+                expected = {"done": "完成条件或表格目标错误", "target": "终局目标数值错误", "goal": "阶段目标缺少原版目标或指数", "goal_exponent": "阶段目标缺少原版目标或指数"}
+                if mutation.startswith(("done_", "table_")):
+                    expected[mutation] = "完成条件或表格目标错误"
+                if mutation in expected and expected[mutation] not in str(error):
+                    raise SystemExit("FAIL: wrong rejection reason for " + mutation)
+                continue
+            raise SystemExit("FAIL: accepted invalid endgame mutation " + mutation)
+        print("PASS: endgame formula, variable, old goal, completion and target mutations rejected")
+        PY
+        sha256sum scripts/payload/assets/oreki_tutorial.txt
+    - uses: actions/upload-artifact@v4
+      with:
+        name: 教程候选-Web-f8062a6
+        path: source/scripts/payload/assets/oreki_tutorial.txt
+        if-no-files-found: error
+        retention-days: 1
+    - name: Verify committed tutorial matches candidate
+      run: git -C source diff --exit-code -- scripts/payload/assets/oreki_tutorial.txt

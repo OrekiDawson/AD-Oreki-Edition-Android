@@ -752,9 +752,29 @@ def validate_level2(doc: dict, allow_draft: bool = False) -> None:
     for c in doomed:
         if allow_draft and c.get("draft") is not False:
             continue
-        blob = "\n".join(_chapter_texts(c))
-        if "1e1000" not in blob.lower() and "1000" not in blob:
-            problems.append(f"{c['id']}: doomed 章节缺终局判据数值 1e1000 / 1000")
+        goal = "9e15"
+        target_text = re.compile(r"(?<![0-9A-Za-z_.])1e9e15(?![0-9A-Za-z_]|\.[0-9])")
+        numbers = {item.get("label"): item.get("value", "") for item in c.get("numbers") or []}
+        criterion = numbers.get("终局判据", "")
+        target = numbers.get("终局目标", "")
+        end_row = next((row for row in (c.get("table") or {}).get("rows", [])
+                        if row and row[0] == "终局"), [])
+        checks = (
+            (target_text.search(c.get("stageGoal") or "") and re.search(
+                r"以\s*10\s*为底的指数约为\s*" + re.escape(goal) + r"(?![0-9A-Za-z_]|\.[0-9])",
+                c.get("stageGoal") or ""), "阶段目标缺少原版目标或指数"),
+            (any(target_text.search(step.get("text") or "") for step in c.get("steps") or []), "步骤缺少原版目标"),
+            ("(log10(log10(A+1)+1)−8.7)/(log10(9e15)−8.7)" in criterion and target_text.search(criterion),
+             "终局公式或目标错误"),
+            ("设 A 为佩勒累计反物质" in criterion, "终局判据的 A 定义错误"),
+            ({goal, "8.7"}.issubset(set(re.findall(
+                r"(?<![\w.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])", target
+            ))), "终局目标数值错误"),
+            (target_text.search(c.get("done") or "") and len(end_row) > 1 and target_text.search(end_row[1]),
+             "完成条件或表格目标错误"),
+            ("1e1000" not in json.dumps(c, ensure_ascii=False).lower(), "存在旧终局目标"),
+        )
+        problems.extend(f"{c['id']}: {message}" for ok, message in checks if not ok)
     if problems:
         raise TutorialContentError(
             "二级断言（发布门槛）失败 —— 共 %d 项：\n  " % len(problems)

@@ -33,11 +33,11 @@ WORK_MOD = ANDROID_ROOT / "work" / "mod" / "assets" / "oreki_tutorial.txt"
 # 旧文案：这些词在 18 章正文里必须一次都不出现。
 # 例外：附录 A 的「界面英文标识与中文名对照」表首列**已裁定保留**（主 Agent 2026-11-01 13:26），
 # 所以只允许出现在 apx_* 单元里，且每个词最多 1 次（对照表每个标识只占一行）。
-OLD_TOKENS = ["SAM", "SIP1", "SEP3", "ACHNR", "START", "TTF", "log10", "autoEC", "R37-A", "（EC）", "（RM）"]
-APX_ALLOW_ONCE = {"SAM", "SIP1", "SEP3", "ACHNR", "START", "TTF", "log10", "autoEC"}
+OLD_TOKENS = ["SAM", "SIP1", "SEP3", "ACHNR", "START", "TTF", "autoEC", "R37-A", "（EC）", "（RM）"]
+APX_ALLOW_ONCE = {"SAM", "SIP1", "SEP3", "ACHNR", "START", "TTF", "autoEC"}
 
 # 新文案：正文里必须存在，证明这次中文化真的落到了产物里。
-NEW_TOKENS = ["起始反物质", "起始无限点数", "起始永恒点数", "成就免重置节点", "以 10 为底取对数"]
+NEW_TOKENS = ["起始反物质", "起始无限点数", "起始永恒点数", "成就免重置节点"]
 
 # 必须原样保留项：翻掉就失效（键盘按键 / 存档导入字面值），验收时不得当漏翻。
 KEEP_TOKENS = ["F 键", "B A 回车", "IEATASS", "save", "tree", "Emoji 记数法"]
