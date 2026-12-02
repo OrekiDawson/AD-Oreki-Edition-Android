@@ -35,10 +35,11 @@ class UnifiedMigrationTests(unittest.TestCase):
     def test_no_unpinned_private_resource_download(self):
         text = (ROOT / ".github/workflows/candidate-unified.yml").read_text()
         self.assertIn("OREKI_BUILD_BUNDLE_SHA256", text)
-        self.assertIn("sha256sum --check", text)
-        self.assertIn("Require pinned SHA256", text)
-        self.assertIn("secrets.OREKI_BUILD_BUNDLE_TOKEN", text)
-        self.assertIn("Accept: application/octet-stream", text)
+        self.assertIn("secrets.OREKI_BUILD_INPUT_RCLONE_OBJECT", text)
+        self.assertIn("secrets.OREKI_BUILD_INPUT_RCLONE_CONFIG_B64", text)
+        self.assertIn("python3 source/scripts/fetch_build_bundle.py", text)
+        self.assertNotIn("OREKI_BUILD_BUNDLE_URL", text)
+        self.assertNotIn("OREKI_BUILD_BUNDLE_TOKEN", text)
         self.assertIn("tar.extractall(root, filter='data')", text)
         self.assertIn("cargo build --release --offline", text)
 
