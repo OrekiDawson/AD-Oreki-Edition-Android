@@ -27,11 +27,20 @@ jobs:
         path: source
         persist-credentials: false
     - name: Check source identity
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\n[[ \"$SOURCE_SHA\" =~ ^[0-9a-f]{40}$ ]] && test \"$(git -C source rev-parse HEAD)\" = \"$SOURCE_SHA\"\
-        \n\nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\n\
-        else\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution failed; see the\
-        \ failed step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] && test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Prepare hosted Android SDK and Gradle
       uses: actions/setup-java@v6
       with:
@@ -41,11 +50,22 @@ jobs:
       with:
         packages: platform-tools
     - name: Install pinned API 37 build tools
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nsdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null\n\
-        test -x \"$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner\"\n\nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private\
-        \ execution failed; see the failed step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0' >/dev/null
+        test -x "$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - uses: gradle/actions/setup-gradle@v6
       with:
         cache-disabled: true
@@ -59,277 +79,575 @@ jobs:
     - name: Verify pinned Web checkout
       env:
         WEB_REF: 4c69d063a05622cfe2bbe5edaa00c6ccc374d2d9
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\n[[ \"$WEB_REF\" =~ ^[0-9a-f]{40}$ ]]\ntest \"$(git -C web/AD-Oreki-Edition rev-parse\
-        \ HEAD)\" = \"$WEB_REF\"\n\nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo\
-        \ 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution\
-        \ failed; see the failed step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        [[ "$WEB_REF" =~ ^[0-9a-f]{40}$ ]]
+        test "$(git -C web/AD-Oreki-Edition rev-parse HEAD)" = "$WEB_REF"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Download and authenticate pinned private build resources
       env:
         BUNDLE_URL: ${{ vars.OREKI_BUILD_BUNDLE_URL }}
         BUNDLE_SHA: ${{ vars.OREKI_BUILD_BUNDLE_SHA256 }}
         BUNDLE_TOKEN: ${{ secrets.OREKI_BUILD_BUNDLE_TOKEN }}
       shell: bash
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\numask 077\n[[ \"$BUNDLE_URL\" =~ ^https:// ]] || { echo \"::error::Require a\
-        \ private HTTPS bundle URL\"; exit 1; }\npython3 - \"$BUNDLE_URL\" <<'PYURL'\nimport sys, urllib.parse\n\
-        u = urllib.parse.urlsplit(sys.argv[1])\nhost = (u.hostname or '').lower()\nif u.scheme != 'https' or not\
-        \ host or u.username or u.password or host == 'github.com' or host.endswith('.github.com'):\n    raise SystemExit('Require\
-        \ an independently controlled HTTPS input store')\nPYURL\n[[ \"$BUNDLE_SHA\" =~ ^[0-9a-f]{64}$ ]] || { echo\
-        \ \"::error::Require pinned SHA256 for build inputs\"; exit 1; }\ntest -n \"$BUNDLE_TOKEN\" || { echo \"\
-        ::error::Missing bearer token for private build assets\"; exit 1; }\narchive=\"$RUNNER_TEMP/oreki-build-inputs.tar.gz\"\
-        \ncurl --fail --silent --show-error --location --retry 2 --max-time 1800 \\\n  -H \"Authorization: Bearer\
-        \ $BUNDLE_TOKEN\" \\\n  -H \"Accept: application/octet-stream\" \\\n  --output \"$archive\" \"$BUNDLE_URL\"\
-        \nprintf '%s  %s\\n' \"$BUNDLE_SHA\" \"$archive\" | sha256sum --check --status || {\n  echo \"::error::Private\
-        \ build bundle digest differs from pinned input\"; exit 1;\n}\npython3 - \"$archive\" \"$GITHUB_WORKSPACE/.oreki-private\"\
-        \ <<'PY'\nimport pathlib, sys, tarfile\narchive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])\n\
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)\nwith tarfile.open(archive, 'r:gz') as tar:\n    names\
-        \ = []\n    for member in tar:\n        path = pathlib.PurePosixPath(member.name)\n        if (path.is_absolute()\
-        \ or '..' in path.parts or not path.parts\n                or path.parts[0] not in ('assets', 'baseline',\
-        \ 'legacy', 'gamejar')\n                or not (member.isfile() or member.isdir())):\n            raise\
-        \ SystemExit('FAIL: unsafe bundle entry; only regular files and directories permitted')\n        names.append(member.name)\n\
-        \    if len(names) > 500000:\n        raise SystemExit('FAIL: excessive build input bundle entries')\n \
-        \   tar.extractall(root, filter='data')\nfor relative in ('assets/apktool.jar',\n                 'assets/work-splits/mdpi_decoded_321/apktool.yml',\n\
-        \                 'baseline/current/apktool.yml',\n                 'baseline/current/AndroidManifest.xml',\n\
-        \                 'baseline/current/res/values/public.xml',\n                 'assets/work-splits/mdpi_decoded_321/res/values/public.xml',\n\
-        \                 'legacy/apktool.yml',\n                 'gamejar/game-hybrid-sig.jar'):\n    if not (root\
-        \ / relative).is_file():\n        raise SystemExit('FAIL: missing pinned build resource ' + relative)\n\
-        print('PASS: sha256-pinned private build resource bundle extracted safely')\nPY\nrm -f \"$archive\"\n\n\
-        R135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n\
-        \  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution failed; see the failed\
-        \ step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        umask 077
+        [[ "$BUNDLE_URL" =~ ^https:// ]] || { echo "::error::Require a private HTTPS bundle URL"; exit 1; }
+        python3 - "$BUNDLE_URL" <<'PYURL'
+        import sys, urllib.parse
+        u = urllib.parse.urlsplit(sys.argv[1])
+        host = (u.hostname or '').lower()
+        if u.scheme != 'https' or not host or u.username or u.password or host == 'github.com' or host.endswith('.github.com'):
+            raise SystemExit('Require an independently controlled HTTPS input store')
+        PYURL
+        [[ "$BUNDLE_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Require pinned SHA256 for build inputs"; exit 1; }
+        test -n "$BUNDLE_TOKEN" || { echo "::error::Missing bearer token for private build assets"; exit 1; }
+        archive="$RUNNER_TEMP/oreki-build-inputs.tar.gz"
+        curl --fail --silent --show-error --location --retry 2 --max-time 1800 \
+          -H "Authorization: Bearer $BUNDLE_TOKEN" \
+          -H "Accept: application/octet-stream" \
+          --output "$archive" "$BUNDLE_URL"
+        printf '%s  %s\n' "$BUNDLE_SHA" "$archive" | sha256sum --check --status || {
+          echo "::error::Private build bundle digest differs from pinned input"; exit 1;
+        }
+        python3 - "$archive" "$GITHUB_WORKSPACE/.oreki-private" <<'PY'
+        import pathlib, sys, tarfile
+        archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tarfile.open(archive, 'r:gz') as tar:
+            names = []
+            for member in tar:
+                path = pathlib.PurePosixPath(member.name)
+                if (path.is_absolute() or '..' in path.parts or not path.parts
+                        or path.parts[0] not in ('assets', 'baseline', 'legacy', 'gamejar')
+                        or not (member.isfile() or member.isdir())):
+                    raise SystemExit('FAIL: unsafe bundle entry; only regular files and directories permitted')
+                names.append(member.name)
+            if len(names) > 500000:
+                raise SystemExit('FAIL: excessive build input bundle entries')
+            tar.extractall(root, filter='data')
+        for relative in ('assets/apktool.jar',
+                         'assets/work-splits/mdpi_decoded_321/apktool.yml',
+                         'baseline/current/apktool.yml',
+                         'baseline/current/AndroidManifest.xml',
+                         'baseline/current/res/values/public.xml',
+                         'assets/work-splits/mdpi_decoded_321/res/values/public.xml',
+                         'legacy/apktool.yml',
+                         'gamejar/game-hybrid-sig.jar'):
+            if not (root / relative).is_file():
+                raise SystemExit('FAIL: missing pinned build resource ' + relative)
+        print('PASS: sha256-pinned private build resource bundle extracted safely')
+        PY
+        rm -f "$archive"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Stage builder inputs and unsigned experiment declaration
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nbundle=\"$GITHUB_WORKSPACE/.oreki-private\"\nmkdir -p tools baseline/tools/target/release\
-        \ work build/inputs build/asm-tools\ninstall -m 0644 \"$bundle/assets/apktool.jar\" tools/apktool.jar\n\
-        cargo build --release --offline --manifest-path baseline/tools/Cargo.toml\nrsync -a \"$bundle/assets/work-splits/\"\
-        \ work/\nln -sfn \"$bundle/baseline/current\" build/inputs/base_decoded_321\nln -sfn \"$GITHUB_WORKSPACE/source/work/mdpi_decoded_321\"\
-        \ build/inputs/mdpi_decoded_321\nrm -rf work/base_decoded\nln -sfn \"$bundle/legacy\" work/base_decoded\n\
-        printf '%s\\n' \\\n  'oreki.allowUnsignedReleaseExperiment=true' \\\n  > local.properties\ntarget=\"$GITHUB_WORKSPACE/../web/AD-Oreki-Edition\"\
-        \nmkdir -p \"$(dirname \"$target\")\"\nln -sfn \"$GITHUB_WORKSPACE/web/AD-Oreki-Edition\" \"$target\"\n\n\
-        R135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n\
-        \  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution failed; see the failed\
-        \ step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        bundle="$GITHUB_WORKSPACE/.oreki-private"
+        mkdir -p tools baseline/tools/target/release work build/inputs build/asm-tools
+        install -m 0644 "$bundle/assets/apktool.jar" tools/apktool.jar
+        cargo build --release --offline --manifest-path baseline/tools/Cargo.toml
+        rsync -a "$bundle/assets/work-splits/" work/
+        ln -sfn "$bundle/baseline/current" build/inputs/base_decoded_321
+        ln -sfn "$GITHUB_WORKSPACE/source/work/mdpi_decoded_321" build/inputs/mdpi_decoded_321
+        rm -rf work/base_decoded
+        ln -sfn "$bundle/legacy" work/base_decoded
+        printf '%s\n' \
+          'oreki.allowUnsignedReleaseExperiment=true' \
+          > local.properties
+        target="$GITHUB_WORKSPACE/../web/AD-Oreki-Edition"
+        mkdir -p "$(dirname "$target")"
+        ln -sfn "$GITHUB_WORKSPACE/web/AD-Oreki-Edition" "$target"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Verify input hashes before Gradle
       working-directory: source
       env:
         GAME_JAR_SHA256: 5f0fcf39acaced6b6c29d48469f8510d89c20f25ad411eb14958ba8ae517faf8
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nbundle=\"$GITHUB_WORKSPACE/.oreki-private\"\ntest \"$(sha256sum \"$bundle/gamejar/game-hybrid-sig.jar\"\
-        \ | cut -d' ' -f1)\" = \"$GAME_JAR_SHA256\"\ntest -s build/inputs/base_decoded_321/AndroidManifest.xml\n\
-        test -s work/mdpi_decoded_321/res/values/public.xml\ntest -s work/base_decoded/res/values/public.xml\ntest\
-        \ -s tools/apktool.jar\ntest -s baseline/tools/target/release/baseline\n\nR135_PRIVATE_STEP\nthen\n  rm\
-        \ -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo '::error::Private execution failed; see the failed step. No sensitive output was published.'\n\
-        \  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        bundle="$GITHUB_WORKSPACE/.oreki-private"
+        test "$(sha256sum "$bundle/gamejar/game-hybrid-sig.jar" | cut -d' ' -f1)" = "$GAME_JAR_SHA256"
+        test -s build/inputs/base_decoded_321/AndroidManifest.xml
+        test -s work/mdpi_decoded_321/res/values/public.xml
+        test -s work/base_decoded/res/values/public.xml
+        test -s tools/apktool.jar
+        test -s baseline/tools/target/release/baseline
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Regenerate and strictly verify tutorial from exact Web main
       id: tutorial
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\npython3 scripts/oreki_tutorial_gen.py\nprintf '%s  %s\\n' ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e\
-        \ scripts/payload/assets/oreki_tutorial.txt | sha256sum --check\npython3 scripts/verify_tutorial_zh.py\n\
-        \nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n\
-        \  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution failed; see the failed\
-        \ step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        python3 scripts/oreki_tutorial_gen.py
+        printf '%s  %s\n' ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e scripts/payload/assets/oreki_tutorial.txt | sha256sum --check
+        python3 scripts/verify_tutorial_zh.py
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Apply identified m01 baseline overlay for AGP experiment
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\ntest \"$SOURCE_SHA\" = a2c872416032a0d1aa09094840cbd0f7e9431ebd\nprintf '%s \
-        \ %s\\n' 1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8 \"$GITHUB_WORKSPACE/.oreki-private/gamejar/m01-baseline.kt\"\
-        \ | sha256sum --check\ntest ! -e app/src/main/kotlin/m01.kt\n! grep -qxF m01.class build-logic/source-takeover.txt\n\
-        cp \"$GITHUB_WORKSPACE/.oreki-private/gamejar/m01-baseline.kt\" app/src/main/kotlin/m01.kt\nprintf '\\n%s\\\
-        n' m01.class >> build-logic/source-takeover.txt\nmkdir -p \"$GITHUB_WORKSPACE/evidence\"\nsha256sum app/src/main/kotlin/m01.kt\
-        \ build-logic/source-takeover.txt > \"$GITHUB_WORKSPACE/evidence/experimental-overlay-sha256.txt\"\n\nR135_PRIVATE_STEP\n\
-        then\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo '::error::Private execution failed; see the failed step. No sensitive output was published.'\n\
-        \  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        test "$SOURCE_SHA" = a2c872416032a0d1aa09094840cbd0f7e9431ebd
+        printf '%s  %s\n' 1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8 "$GITHUB_WORKSPACE/.oreki-private/gamejar/m01-baseline.kt" | sha256sum --check
+        test ! -e app/src/main/kotlin/m01.kt
+        ! grep -qxF m01.class build-logic/source-takeover.txt
+        cp "$GITHUB_WORKSPACE/.oreki-private/gamejar/m01-baseline.kt" app/src/main/kotlin/m01.kt
+        printf '\n%s\n' m01.class >> build-logic/source-takeover.txt
+        mkdir -p "$GITHUB_WORKSPACE/evidence"
+        sha256sum app/src/main/kotlin/m01.kt build-logic/source-takeover.txt > "$GITHUB_WORKSPACE/evidence/experimental-overlay-sha256.txt"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Prepare game jar fixes
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nbundle=\"$GITHUB_WORKSPACE/.oreki-private\"\nbash ./gradlew --version --no-daemon\
-        \ >/dev/null\ngradle_version=\"$(sed -nE 's@.*gradle-([0-9.]+)-(bin|all)\\.zip.*@\\1@p' gradle/wrapper/gradle-wrapper.properties)\"\
-        \ngradle_lib=\"$(find \"${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists\" -type d -path \"*/gradle-$gradle_version/lib\"\
-        \ -print -quit)\"\ntest -n \"$gradle_lib\"\nasm=( \"$gradle_lib\"/asm-[0-9]*.jar )\ntest \"${#asm[@]}\"\
-        \ -eq 1\nasm_version=\"${asm[0]##*/asm-}\"\nasm_commons=\"$gradle_lib/asm-commons-$asm_version\"\ntest -f\
-        \ \"$asm_commons\"\njavac -cp \"${asm[0]}:$asm_commons\" -d build/asm-tools scripts/dexfix/r107/java/ShadowCtorFix.java\n\
-        mkdir -p \"$GITHUB_WORKSPACE/evidence\"\npython3 scripts/agp/apply_jar_fixes.py \\\n  --in-jar \"$bundle/gamejar/game-hybrid-sig.jar\"\
-        \ \\\n  --out-jar build/inputs/game-final.jar \\\n  --classes-dir build/asm-tools \\\n  --asm-jar \"${asm[0]}\"\
-        \ --asm-commons-jar \"$asm_commons\" \\\n  > \"$GITHUB_WORKSPACE/evidence/jar-fixes.json\"\n\nR135_PRIVATE_STEP\n\
-        then\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo '::error::Private execution failed; see the failed step. No sensitive output was published.'\n\
-        \  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        bundle="$GITHUB_WORKSPACE/.oreki-private"
+        bash ./gradlew --version --no-daemon >/dev/null
+        gradle_version="$(sed -nE 's@.*gradle-([0-9.]+)-(bin|all)\.zip.*@\1@p' gradle/wrapper/gradle-wrapper.properties)"
+        gradle_lib="$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists" -type d -path "*/gradle-$gradle_version/lib" -print -quit)"
+        test -n "$gradle_lib"
+        asm=( "$gradle_lib"/asm-[0-9]*.jar )
+        test "${#asm[@]}" -eq 1
+        asm_version="${asm[0]##*/asm-}"
+        asm_commons="$gradle_lib/asm-commons-$asm_version"
+        test -f "$asm_commons"
+        javac -cp "${asm[0]}:$asm_commons" -d build/asm-tools scripts/dexfix/r107/java/ShadowCtorFix.java
+        mkdir -p "$GITHUB_WORKSPACE/evidence"
+        python3 scripts/agp/apply_jar_fixes.py \
+          --in-jar "$bundle/gamejar/game-hybrid-sig.jar" \
+          --out-jar build/inputs/game-final.jar \
+          --classes-dir build/asm-tools \
+          --asm-jar "${asm[0]}" --asm-commons-jar "$asm_commons" \
+          > "$GITHUB_WORKSPACE/evidence/jar-fixes.json"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Verify store-policy JAR gate self-test
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nbash ./gradlew :app:verifyStorePolicyOutputSelfTest --no-daemon --max-workers=1 --console=plain\n\
-        R135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n\
-        \  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution failed; see the failed\
-        \ step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        bash ./gradlew :app:verifyStorePolicyOutputSelfTest --no-daemon --max-workers=1 --console=plain
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Test constructor ASM invariants
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nbash ./gradlew -p build-logic test --no-daemon --max-workers=1 --console=plain\nR135_PRIVATE_STEP\n\
-        then\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo '::error::Private execution failed; see the failed step. No sensitive output was published.'\n\
-        \  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        bash ./gradlew -p build-logic test --no-daemon --max-workers=1 --console=plain
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Generate full-game inputs
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nbash ./gradlew :app:prepareFullGameInputs :app:verifyFullGameInputs \\\n  --no-daemon\
-        \ --console=plain\n\nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step\
-        \ completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution\
-        \ failed; see the failed step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        bash ./gradlew :app:prepareFullGameInputs :app:verifyFullGameInputs \
+          --no-daemon --console=plain
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Build Debug candidate and record identity
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nbash ./gradlew :app:assembleDebug :app:copyAgpKotlinClasses --no-daemon --console=plain\n\
-        python3 scripts/build_kotlin.py --verify-abi --classes app/build/agp-kotlin-classes\npython3 scripts/verify_agp_parity.py\
-        \ --expected-classes scripts/kotlin_business_classes.txt --agp-apk app/build/outputs/apk/debug/app-debug.apk\
-        \ --result-file \"$GITHUB_WORKSPACE/evidence/agp-parity.json\"\napk=app/build/outputs/apk/debug/app-debug.apk\n\
-        test -s \"$apk\"\nmkdir -p \"$GITHUB_WORKSPACE/evidence\"\ncp \"$apk\" \"$GITHUB_WORKSPACE/evidence/r135-observation-debug.apk\"\
-        \njq -n --arg sha \"$(sha256sum \"$apk\" | cut -d' ' -f1)\" --arg run \"$GITHUB_RUN_ID\" --arg source \"\
-        $SOURCE_SHA\" --arg web \"$WEB_SHA\" '{base_source_sha:$source,web_sha:$web,run_id:$run,debug_apk_sha256:$sha,experiment:\"\
-        m01-original-baseline-overlay\",tutorial_sha256:\"ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e\"\
-        ,overlay_sha256:\"1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8\",release_eligible:false}'\
-        \ > \"$GITHUB_WORKSPACE/evidence/candidate-identity.json\"\n\nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private\
-        \ execution failed; see the failed step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        bash ./gradlew :app:assembleDebug :app:copyAgpKotlinClasses --no-daemon --console=plain
+        python3 scripts/build_kotlin.py --verify-abi --classes app/build/agp-kotlin-classes
+        python3 scripts/verify_agp_parity.py --expected-classes scripts/kotlin_business_classes.txt --agp-apk app/build/outputs/apk/debug/app-debug.apk --result-file "$GITHUB_WORKSPACE/evidence/agp-parity.json"
+        apk=app/build/outputs/apk/debug/app-debug.apk
+        test -s "$apk"
+        mkdir -p "$GITHUB_WORKSPACE/evidence"
+        cp "$apk" "$GITHUB_WORKSPACE/evidence/r135-observation-debug.apk"
+        jq -n --arg sha "$(sha256sum "$apk" | cut -d' ' -f1)" --arg run "$GITHUB_RUN_ID" --arg source "$SOURCE_SHA" --arg web "$WEB_SHA" '{base_source_sha:$source,web_sha:$web,run_id:$run,debug_apk_sha256:$sha,experiment:"m01-original-baseline-overlay",tutorial_sha256:"ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e",overlay_sha256:"1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8",release_eligible:false}' > "$GITHUB_WORKSPACE/evidence/candidate-identity.json"
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Strictly verify generated tutorial inside APK
       working-directory: source
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\npython3 scripts/verify_tutorial_zh.py --apk app/build/outputs/apk/debug/app-debug.apk\nR135_PRIVATE_STEP\n\
-        then\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo '::error::Private execution failed; see the failed step. No sensitive output was published.'\n\
-        \  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        python3 scripts/verify_tutorial_zh.py --apk app/build/outputs/apk/debug/app-debug.apk
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Free ephemeral build inputs before API 37 AVD
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nrm -rf \"$GITHUB_WORKSPACE/.oreki-private\" \"$GITHUB_WORKSPACE/source\" \"$GITHUB_WORKSPACE/web\"\
-        \ \"$HOME/.gradle/caches\"\ndf -h \"$RUNNER_TEMP\"\nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private\
-        \ execution failed; see the failed step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        rm -rf "$GITHUB_WORKSPACE/.oreki-private" "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/web" "$HOME/.gradle/caches"
+        df -h "$RUNNER_TEMP"
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Install screenshot text recognition for accessible UI fallback
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nsudo apt-get update -qq\nsudo apt-get install -y -qq tesseract-ocr tesseract-ocr-chi-sim\n\
-        cat > \"$RUNNER_TEMP/r135-ocr.py\" <<'PYOCR'\nimport csv, io, re, subprocess, sys\nraw = subprocess.check_output([\"\
-        tesseract\", sys.argv[1], \"stdout\", \"-l\", \"chi_sim+eng\", \"--psm\", \"11\", \"tsv\"], stderr=subprocess.DEVNULL,\
-        \ text=True)\nlines = {}\nfor row in csv.DictReader(io.StringIO(raw), delimiter=\"\\t\"):\n    text = row[\"\
-        text\"].strip()\n    if text and float(row[\"conf\"]) >= 35:\n        key = tuple(row[k] for k in (\"page_num\"\
-        , \"block_num\", \"par_num\", \"line_num\"))\n        lines.setdefault(key, []).append(row)\ncandidates\
-        \ = []\nfor rows in lines.values():\n    text = re.sub(r\"\\s+\", \"\", \"\".join(r[\"text\"] for r in rows))\n\
-        \    if \"购买最大数量\" in text:\n        action = \"purchase\"\n    elif text == \"最大\":\n        action = \"\
-        purchase\"\n    elif text == \"开始游戏\":\n        action = \"dismiss\"\n    else:\n        continue\n    left\
-        \ = min(int(r[\"left\"]) for r in rows)\n    top = min(int(r[\"top\"]) for r in rows)\n    right = max(int(r[\"\
-        left\"]) + int(r[\"width\"]) for r in rows)\n    bottom = max(int(r[\"top\"]) + int(r[\"height\"]) for r\
-        \ in rows)\n    candidates.append((action, (left + right)//2, (top + bottom)//2, text))\nif candidates:\n\
-        \    print(*candidates[0])\nPYOCR\n\nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private\
-        \ execution failed; see the failed step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-chi-sim
+        cat > "$RUNNER_TEMP/r135-ocr.py" <<'PYOCR'
+        import csv, io, re, subprocess, sys
+        raw = subprocess.check_output(["tesseract", sys.argv[1], "stdout", "-l", "chi_sim+eng", "--psm", "11", "tsv"], stderr=subprocess.DEVNULL, text=True)
+        lines = {}
+        for row in csv.DictReader(io.StringIO(raw), delimiter="\t"):
+            text = row["text"].strip()
+            if text and float(row["conf"]) >= 35:
+                key = tuple(row[k] for k in ("page_num", "block_num", "par_num", "line_num"))
+                lines.setdefault(key, []).append(row)
+        candidates = []
+        for rows in lines.values():
+            text = re.sub(r"\s+", "", "".join(r["text"] for r in rows))
+            if "购买最大数量" in text:
+                action = "purchase"
+            elif text == "最大":
+                action = "purchase"
+            elif text == "开始游戏":
+                action = "dismiss"
+            else:
+                continue
+            left = min(int(r["left"]) for r in rows)
+            top = min(int(r["top"]) for r in rows)
+            right = max(int(r["left"]) + int(r["width"]) for r in rows)
+            bottom = max(int(r["top"]) + int(r["height"]) for r in rows)
+            candidates.append((action, (left + right)//2, (top + bottom)//2, text))
+        if candidates:
+            print(*candidates[0])
+        PYOCR
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Start isolated API 37 KVM and verify fresh install
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\ndf -h \"$RUNNER_TEMP\"\nsudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/powershell\n\
-        df -h \"$RUNNER_TEMP\"\nsdkmanager --install 'emulator' 'system-images;android-37.0;google_apis;x86_64'\
-        \ >/dev/null\necho 'KERNEL==\"kvm\", GROUP=\"kvm\", MODE=\"0666\", OPTIONS+=\"static_node=kvm\"' | sudo\
-        \ tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null\nsudo udevadm control --reload-rules\nsudo udevadm trigger\
-        \ --name-match=kvm\ntest -r /dev/kvm && test -w /dev/kvm\nexport ANDROID_AVD_HOME=\"$RUNNER_TEMP/r135-avd\"\
-        \nmkdir -p \"$ANDROID_AVD_HOME\"\necho no | avdmanager create avd --force --name r135-api37 --package 'system-images;android-37.0;google_apis;x86_64'\
-        \ --device pixel_7_pro\nconfig=\"$ANDROID_AVD_HOME/r135-api37.avd/config.ini\"\nsed -i '/^hw\\.cpu\\.ncore=/d;\
-        \ /^hw\\.ramSize=/d; /^hw\\.heapSize=/d; /^hw\\.keyboard=/d; /^disk\\.dataPartition\\.size=/d' \"$config\"\
-        \nprintf '%s\\n' 'hw.cpu.ncore=4' 'hw.ramSize=3072M' 'hw.heapSize=512M' 'hw.keyboard=yes' 'disk.dataPartition.size=3G'\
-        \ >> \"$config\"\ntest \"$(grep -c '^disk.dataPartition.size=' \"$config\")\" = 1\ngrep -Fx 'disk.dataPartition.size=3G'\
-        \ \"$config\"\navdmanager list avd\n\"$ANDROID_SDK_ROOT/emulator/emulator\" -accel-check\nnohup \"$ANDROID_SDK_ROOT/emulator/emulator\"\
-        \ -avd r135-api37 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel\
-        \ on > \"$RUNNER_TEMP/r135-emulator.log\" 2>&1 &\nemulator_pid=$!\nserial=emulator-5554\nbooted=false\n\
-        for _ in $(seq 1 150); do\n  if ! kill -0 \"$emulator_pid\" 2>/dev/null; then\n    cat \"$RUNNER_TEMP/r135-emulator.log\"\
-        \ || true\n    echo '::error::Emulator exited before boot'\n    exit 1\n  fi\n  if [[ \"$(adb -s \"$serial\"\
-        \ shell getprop sys.boot_completed 2>/dev/null | tr -d '\\r')\" == 1 ]]; then booted=true; break; fi\n \
-        \ sleep 2\ndone\nif [[ \"$booted\" != true ]]; then\n  echo '::error::API 37 did not finish booting within\
-        \ 300 seconds'\n  cat \"$RUNNER_TEMP/r135-emulator.log\" || true\n  adb devices -l || true\n  exit 1\nfi\n\
-        for _ in $(seq 1 30); do\n  [[ \"$(adb -s \"$serial\" shell getprop init.svc.bootanim | tr -d '\\r')\" ==\
-        \ stopped ]] && break\n  sleep 2\ndone\nsleep 30\ntest \"$(adb -s \"$serial\" shell getprop ro.build.version.sdk\
-        \ | tr -d '\\r')\" = 37\ntest \"$(adb -s \"$serial\" shell getprop ro.product.cpu.abi | tr -d '\\r')\" =\
-        \ x86_64\napk=evidence/r135-observation-debug.apk\nexpected=\"$(jq -er .debug_apk_sha256 evidence/candidate-identity.json)\"\
-        \ntest \"$(sha256sum \"$apk\" | cut -d' ' -f1)\" = \"$expected\"\nadb -s \"$serial\" install \"$apk\"\n\
-        package=net.oreki.antimatterdimensions.debug\ninstalled=\"$(adb -s \"$serial\" shell pm path \"$package\"\
-        \ | tr -d '\\r' | sed -n 's/^package://p')\"\ntest -n \"$installed\"\ntest \"$(adb -s \"$serial\" exec-out\
-        \ sha256sum \"$installed\" | cut -d' ' -f1)\" = \"$expected\"\nadb -s \"$serial\" shell pm clear \"$package\"\
-        \ | tr -d '\\r' | grep -Fx Success\nadb -s \"$serial\" shell am start -W -n \"$package/kajfosz.antimatterdimensions.MainActivity\"\
-        \ | grep -E 'Status: ok|LaunchState: (COLD|WARM|HOT|UNKNOWN)'\nadb -s \"$serial\" shell input keyevent KEYCODE_WAKEUP\n\
-        adb -s \"$serial\" shell wm dismiss-keyguard || true\nsleep 20\ntest -n \"$(adb -s \"$serial\" shell pidof\
-        \ \"$package\" | tr -d '\\r')\"\nadb -s \"$serial\" exec-out screencap -p > evidence/fresh-launch.png\n\
-        for _ in $(seq 1 12); do\n  ui_ready=false\n  for attempt in $(seq 1 8); do\n    adb -s \"$serial\" shell\
-        \ rm -f /sdcard/r135-ui.xml\n    adb -s \"$serial\" shell uiautomator dump /sdcard/r135-ui.xml || true\n\
-        \    if adb -s \"$serial\" shell test -s /sdcard/r135-ui.xml; then ui_ready=true; break; fi\n    adb -s\
-        \ \"$serial\" shell input keyevent KEYCODE_WAKEUP\n    adb -s \"$serial\" shell wm dismiss-keyguard || true\n\
-        \    sleep 5\n  done\n  if [[ \"$ui_ready\" != true ]]; then\n    adb -s \"$serial\" exec-out screencap\
-        \ -p > evidence/ui-failure.png || true\n    adb -s \"$serial\" shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mDreamingLockscreen'\
-        \ || true\n    echo '::warning::UI hierarchy unavailable; use screenshot text recognition in the next step'\n\
-        \    break\n  fi\n  tap=\"$(adb -s \"$serial\" shell cat /sdcard/r135-ui.xml | python3 -c '\nimport re,\
-        \ sys, xml.etree.ElementTree as ET\nroot = ET.parse(sys.stdin).getroot()\nfor node in root.iter(\"node\"\
-        ):\n    if node.get(\"text\", \"\").strip() in (\"开始游戏\", \"确定\", \"OK\", \"Wait\", \"等待\", \"Got it\",\
-        \ \"知道了\"):\n        points = [int(x) for x in re.findall(r\"\\d+\", node.get(\"bounds\", \"\"))]\n    \
-        \    if len(points) == 4:\n            print((points[0] + points[2]) // 2, (points[1] + points[3]) // 2)\n\
-        \            break\n')\"\n  [[ -n \"$tap\" ]] || break\n  adb -s \"$serial\" shell input tap $tap\n  sleep\
-        \ 10\ndone\nadb -s \"$serial\" exec-out screencap -p > evidence/fresh-launch.png\ntest -s evidence/fresh-launch.png\n\
-        \nR135_PRIVATE_STEP\nthen\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n\
-        \  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo '::error::Private execution failed; see the failed\
-        \ step. No sensitive output was published.'\n  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        df -h "$RUNNER_TEMP"
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/powershell
+        df -h "$RUNNER_TEMP"
+        sdkmanager --install 'emulator' 'system-images;android-37.0;google_apis;x86_64' >/dev/null
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        test -r /dev/kvm && test -w /dev/kvm
+        export ANDROID_AVD_HOME="$RUNNER_TEMP/r135-avd"
+        mkdir -p "$ANDROID_AVD_HOME"
+        echo no | avdmanager create avd --force --name r135-api37 --package 'system-images;android-37.0;google_apis;x86_64' --device pixel_7_pro
+        config="$ANDROID_AVD_HOME/r135-api37.avd/config.ini"
+        sed -i '/^hw\.cpu\.ncore=/d; /^hw\.ramSize=/d; /^hw\.heapSize=/d; /^hw\.keyboard=/d; /^disk\.dataPartition\.size=/d' "$config"
+        printf '%s\n' 'hw.cpu.ncore=4' 'hw.ramSize=3072M' 'hw.heapSize=512M' 'hw.keyboard=yes' 'disk.dataPartition.size=3G' >> "$config"
+        test "$(grep -c '^disk.dataPartition.size=' "$config")" = 1
+        grep -Fx 'disk.dataPartition.size=3G' "$config"
+        avdmanager list avd
+        "$ANDROID_SDK_ROOT/emulator/emulator" -accel-check
+        nohup "$ANDROID_SDK_ROOT/emulator/emulator" -avd r135-api37 -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/r135-emulator.log" 2>&1 &
+        emulator_pid=$!
+        serial=emulator-5554
+        booted=false
+        for _ in $(seq 1 150); do
+          if ! kill -0 "$emulator_pid" 2>/dev/null; then
+            cat "$RUNNER_TEMP/r135-emulator.log" || true
+            echo '::error::Emulator exited before boot'
+            exit 1
+          fi
+          if [[ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then booted=true; break; fi
+          sleep 2
+        done
+        if [[ "$booted" != true ]]; then
+          echo '::error::API 37 did not finish booting within 300 seconds'
+          cat "$RUNNER_TEMP/r135-emulator.log" || true
+          adb devices -l || true
+          exit 1
+        fi
+        for _ in $(seq 1 30); do
+          [[ "$(adb -s "$serial" shell getprop init.svc.bootanim | tr -d '\r')" == stopped ]] && break
+          sleep 2
+        done
+        sleep 30
+        test "$(adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" = 37
+        test "$(adb -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+        apk=evidence/r135-observation-debug.apk
+        expected="$(jq -er .debug_apk_sha256 evidence/candidate-identity.json)"
+        test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$expected"
+        adb -s "$serial" install "$apk"
+        package=net.oreki.antimatterdimensions.debug
+        installed="$(adb -s "$serial" shell pm path "$package" | tr -d '\r' | sed -n 's/^package://p')"
+        test -n "$installed"
+        test "$(adb -s "$serial" exec-out sha256sum "$installed" | cut -d' ' -f1)" = "$expected"
+        adb -s "$serial" shell pm clear "$package" | tr -d '\r' | grep -Fx Success
+        adb -s "$serial" shell am start -W -n "$package/kajfosz.antimatterdimensions.MainActivity" | grep -E 'Status: ok|LaunchState: (COLD|WARM|HOT|UNKNOWN)'
+        adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
+        adb -s "$serial" shell wm dismiss-keyguard || true
+        sleep 20
+        test -n "$(adb -s "$serial" shell pidof "$package" | tr -d '\r')"
+        adb -s "$serial" exec-out screencap -p > evidence/fresh-launch.png
+        for _ in $(seq 1 12); do
+          ui_ready=false
+          for attempt in $(seq 1 8); do
+            adb -s "$serial" shell rm -f /sdcard/r135-ui.xml
+            adb -s "$serial" shell uiautomator dump /sdcard/r135-ui.xml || true
+            if adb -s "$serial" shell test -s /sdcard/r135-ui.xml; then ui_ready=true; break; fi
+            adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
+            adb -s "$serial" shell wm dismiss-keyguard || true
+            sleep 5
+          done
+          if [[ "$ui_ready" != true ]]; then
+            adb -s "$serial" exec-out screencap -p > evidence/ui-failure.png || true
+            adb -s "$serial" shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mDreamingLockscreen' || true
+            echo '::warning::UI hierarchy unavailable; use screenshot text recognition in the next step'
+            break
+          fi
+          tap="$(adb -s "$serial" shell cat /sdcard/r135-ui.xml | python3 -c '
+        import re, sys, xml.etree.ElementTree as ET
+        root = ET.parse(sys.stdin).getroot()
+        for node in root.iter("node"):
+            if node.get("text", "").strip() in ("开始游戏", "确定", "OK", "Wait", "等待", "Got it", "知道了"):
+                points = [int(x) for x in re.findall(r"\d+", node.get("bounds", ""))]
+                if len(points) == 4:
+                    print((points[0] + points[2]) // 2, (points[1] + points[3]) // 2)
+                    break
+        ')"
+          [[ -n "$tap" ]] || break
+          adb -s "$serial" shell input tap $tap
+          sleep 10
+        done
+        adb -s "$serial" exec-out screencap -p > evidence/fresh-launch.png
+        test -s evidence/fresh-launch.png
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Exercise fresh-game purchase and observe real ticks
-      run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
-        \ 2>&1\nset -euo pipefail\nserial=emulator-5554\npackage=net.oreki.antimatterdimensions.debug\nadb -s \"\
-        $serial\" shell run-as \"$package\" touch files/cloud-observation-enabled\nadb -s \"$serial\" logcat -c\n\
-        sleep 12\npurchased=false\nfor attempt in $(seq 1 12); do\n  adb -s \"$serial\" shell rm -f /sdcard/r135-pace-ui.xml\n\
-        \  adb -s \"$serial\" shell uiautomator dump /sdcard/r135-pace-ui.xml || true\n  target=\"\"\n  if adb -s\
-        \ \"$serial\" shell test -s /sdcard/r135-pace-ui.xml; then\n    adb -s \"$serial\" exec-out cat /sdcard/r135-pace-ui.xml\
-        \ > evidence/purchase-ui.xml\n    target=\"$(python3 -c '\nimport re, sys, xml.etree.ElementTree as ET\n\
-        root = ET.parse(sys.argv[1]).getroot()\nfor node in root.iter(\"node\"):\n    text = node.get(\"text\",\
-        \ \"\").strip()\n    desc = node.get(\"content-desc\", \"\").strip()\n    package = node.get(\"package\"\
-        , \"\")\n    action = None\n    if \"购买最大数量\" in (text + \" \" + desc) or \"Max all\" in (text + \" \" +\
-        \ desc):\n        action = \"purchase\"\n    elif package == \"com.android.systemui\" and node.get(\"resource-id\"\
-        ) == \"com.android.systemui:id/ok\" and text in (\"Got it\", \"知道了\"):\n        action = \"dismiss\"\n \
-        \   elif text in (\"开始游戏\", \"Wait\", \"等待\", \"确定\", \"OK\"):\n        action = \"dismiss\"\n    if action:\n\
-        \        points = [int(x) for x in re.findall(r\"\\d+\", node.get(\"bounds\", \"\"))]\n        if len(points)\
-        \ == 4:\n            print(action, (points[0]+points[2])//2, (points[1]+points[3])//2)\n            break\n\
-        ' evidence/purchase-ui.xml)\"\n  fi\n  if [[ -z \"$target\" ]]; then\n    adb -s \"$serial\" exec-out screencap\
-        \ -p > evidence/purchase-before.png\n    target=\"$(python3 \"$RUNNER_TEMP/r135-ocr.py\" evidence/purchase-before.png)\"\
-        \n    [[ -z \"$target\" ]] || echo \"OCR identified: $target\"\n  fi\n  if [[ -n \"$target\" ]]; then\n\
-        \    read -r action x y label <<< \"$target\"\n    echo \"UI action: $action from observed UI or screenshot\
-        \ text bounds\"\n    adb -s \"$serial\" shell input tap \"$x\" \"$y\"\n    if [[ \"$action\" == purchase\
-        \ ]]; then purchased=true; break; fi\n  fi\n  sleep 5\ndone\nif [[ \"$purchased\" != true ]]; then\n  adb\
-        \ -s \"$serial\" exec-out screencap -p > evidence/purchase-ui.png || true\n  adb -s \"$serial\" shell dumpsys\
-        \ window | grep -E 'mCurrentFocus|mFocusedApp|mDreamingLockscreen' || true\n  echo '::error::Fresh-game\
-        \ purchase control not found'\n  exit 1\nfi\nsleep 35\nadb -s \"$serial\" exec-out screencap -p > evidence/purchase-after.png\n\
-        adb -s \"$serial\" logcat -d -s 'OREKI_CLOUD_SAMPLE:I' '*:S' > \"$RUNNER_TEMP/pace-samples.log\"\npython3\
-        \ - \"$RUNNER_TEMP/pace-samples.log\" evidence/pace-samples.json <<'PYPROBE'\nimport json, os, re, sys\n\
-        samples=[]\nfor line in open(sys.argv[1], encoding='utf-8', errors='replace'):\n    match=re.search(r'OREKI_CLOUD_SAMPLE\\\
-        s*:\\s*(\\{.*\\})', line)\n    if match:\n        samples.append(json.loads(match.group(1)))\nif len(samples)\
-        \ < 3 or samples[-1].get('device_ms', 0) <= samples[0].get('device_ms', 0):\n    raise SystemExit('FAIL:\
-        \ fewer than 3 ordered real tick observations')\nwith open(sys.argv[2], 'w', encoding='utf-8') as out:\n\
-        \    json.dump({'source_sha':os.environ['SOURCE_SHA'],'operation':'fresh-game max purchase UI tap','samples':samples},\
-        \ out, indent=2)\nprint('PASS: real UI purchase tap and', len(samples), 'debug tick samples')\nPYPROBE\n\
-        adb -s \"$serial\" shell run-as \"$package\" rm -f files/cloud-observation-enabled\n\nR135_PRIVATE_STEP\n\
-        then\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\n  echo 'Step completed.'\nelse\n  rm -f \"$RUNNER_TEMP/r135-private-step.log\"\
-        \n  echo '::error::Private execution failed; see the failed step. No sensitive output was published.'\n\
-        \  exit 1\nfi\n"
+      run: |
+        set -euo pipefail
+        if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
+        set -euo pipefail
+        serial=emulator-5554
+        package=net.oreki.antimatterdimensions.debug
+        adb -s "$serial" shell run-as "$package" touch files/cloud-observation-enabled
+        adb -s "$serial" logcat -c
+        sleep 12
+        purchased=false
+        for attempt in $(seq 1 12); do
+          adb -s "$serial" shell rm -f /sdcard/r135-pace-ui.xml
+          adb -s "$serial" shell uiautomator dump /sdcard/r135-pace-ui.xml || true
+          target=""
+          if adb -s "$serial" shell test -s /sdcard/r135-pace-ui.xml; then
+            adb -s "$serial" exec-out cat /sdcard/r135-pace-ui.xml > evidence/purchase-ui.xml
+            target="$(python3 -c '
+        import re, sys, xml.etree.ElementTree as ET
+        root = ET.parse(sys.argv[1]).getroot()
+        for node in root.iter("node"):
+            text = node.get("text", "").strip()
+            desc = node.get("content-desc", "").strip()
+            package = node.get("package", "")
+            action = None
+            if "购买最大数量" in (text + " " + desc) or "Max all" in (text + " " + desc):
+                action = "purchase"
+            elif package == "com.android.systemui" and node.get("resource-id") == "com.android.systemui:id/ok" and text in ("Got it", "知道了"):
+                action = "dismiss"
+            elif text in ("开始游戏", "Wait", "等待", "确定", "OK"):
+                action = "dismiss"
+            if action:
+                points = [int(x) for x in re.findall(r"\d+", node.get("bounds", ""))]
+                if len(points) == 4:
+                    print(action, (points[0]+points[2])//2, (points[1]+points[3])//2)
+                    break
+        ' evidence/purchase-ui.xml)"
+          fi
+          if [[ -z "$target" ]]; then
+            adb -s "$serial" exec-out screencap -p > evidence/purchase-before.png
+            target="$(python3 "$RUNNER_TEMP/r135-ocr.py" evidence/purchase-before.png)"
+            [[ -z "$target" ]] || echo "OCR identified: $target"
+          fi
+          if [[ -n "$target" ]]; then
+            read -r action x y label <<< "$target"
+            echo "UI action: $action from observed UI or screenshot text bounds"
+            adb -s "$serial" shell input tap "$x" "$y"
+            if [[ "$action" == purchase ]]; then purchased=true; break; fi
+          fi
+          sleep 5
+        done
+        if [[ "$purchased" != true ]]; then
+          adb -s "$serial" exec-out screencap -p > evidence/purchase-ui.png || true
+          adb -s "$serial" shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|mDreamingLockscreen' || true
+          echo '::error::Fresh-game purchase control not found'
+          exit 1
+        fi
+        sleep 35
+        adb -s "$serial" exec-out screencap -p > evidence/purchase-after.png
+        adb -s "$serial" logcat -d -s 'OREKI_CLOUD_SAMPLE:I' '*:S' > "$RUNNER_TEMP/pace-samples.log"
+        python3 - "$RUNNER_TEMP/pace-samples.log" evidence/pace-samples.json <<'PYPROBE'
+        import json, os, re, sys
+        samples=[]
+        for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+            match=re.search(r'OREKI_CLOUD_SAMPLE\s*:\s*(\{.*\})', line)
+            if match:
+                samples.append(json.loads(match.group(1)))
+        if len(samples) < 3 or samples[-1].get('device_ms', 0) <= samples[0].get('device_ms', 0):
+            raise SystemExit('FAIL: fewer than 3 ordered real tick observations')
+        with open(sys.argv[2], 'w', encoding='utf-8') as out:
+            json.dump({'source_sha':os.environ['SOURCE_SHA'],'operation':'fresh-game max purchase UI tap','samples':samples}, out, indent=2)
+        print('PASS: real UI purchase tap and', len(samples), 'debug tick samples')
+        PYPROBE
+        adb -s "$serial" shell run-as "$package" rm -f files/cloud-observation-enabled
+
+        R135_PRIVATE_STEP
+        then
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo 'Step completed.'
+        else
+          rm -f "$RUNNER_TEMP/r135-private-step.log"
+          echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
+          exit 1
+        fi
     - name: Report bounded non-sensitive device result
-      run: 'set -euo pipefail
-
+      run: |
+        set -euo pipefail
         test -s evidence/pace-samples.json
-
-        count="$(jq -er ''.samples | length'' evidence/pace-samples.json)"
-
+        count="$(jq -er '.samples | length' evidence/pace-samples.json)"
         test "$count" -ge 3
-
+        printf 'Base Android: %s\nWeb source: %s\n' "$SOURCE_SHA" "$WEB_SHA"
+        printf 'Experimental m01 overlay SHA-256: %s\n' '1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8'
+        printf 'Built and installed debug APK SHA-256: %s\n' "$(sha256sum evidence/r135-observation-debug.apk | cut -d' ' -f1)"
         echo "Fresh install, app launch, observed purchase-control tap, and $count ordered tick samples passed."
-
         echo "Gameplay reset boundaries, purchase effect and long-run acceptance remain unverified."
-
-        '
     - name: Remove ephemeral private inputs and evidence
       if: always()
-      run: 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true
-
-        rm -rf "$GITHUB_WORKSPACE/evidence" "$GITHUB_WORKSPACE/.oreki-private" "$RUNNER_TEMP/r135-avd" "$RUNNER_TEMP/r135-emulator.log"
-        "$RUNNER_TEMP/r135-private-step.log" "$RUNNER_TEMP/pace-samples.log"
-
-        '
+      run: |
+        adb -s emulator-5554 emu kill >/dev/null 2>&1 || true
+        rm -rf "$GITHUB_WORKSPACE/evidence" "$GITHUB_WORKSPACE/.oreki-private" "$RUNNER_TEMP/r135-avd" "$RUNNER_TEMP/r135-emulator.log" "$RUNNER_TEMP/r135-private-step.log" "$RUNNER_TEMP/pace-samples.log"
