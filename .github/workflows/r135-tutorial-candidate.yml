@@ -29,7 +29,33 @@ jobs:
         ln -s "$GITHUB_WORKSPACE/web/AD-Oreki-Edition" "$GITHUB_WORKSPACE/../web/AD-Oreki-Edition"
         cd source
         python3 scripts/oreki_tutorial_gen.py
+        git diff --exit-code -- scripts/payload/assets/oreki_tutorial.txt
         python3 scripts/verify_tutorial_zh.py
+        python3 - <<'PY'
+        import copy, json, sys
+        sys.path.insert(0, "scripts")
+        import oreki_tutorial_gen as gen
+        doc = json.loads(gen.DEFAULT_JSON.read_text(encoding="utf-8"))
+        gen.validate_level2(doc)
+        for mutation in ("formula", "variable", "old_goal", "done"):
+            changed = copy.deepcopy(doc)
+            ch = next(c for c in changed["chapters"] if c.get("stageKey") == "doomed")
+            criterion = next(n for n in ch["numbers"] if n["label"] == "终局判据")
+            if mutation == "formula":
+                criterion["value"] = criterion["value"].replace("log10(log10(A+1)+1)", "log10(A+1)")
+            elif mutation == "variable":
+                criterion["value"] = criterion["value"].replace("设 A 为佩勒累计反物质", "设 A 为当前反物质")
+            elif mutation == "old_goal":
+                ch["note"] = (ch.get("note") or "") + " 1e1000"
+            else:
+                ch["done"] = ch["done"].replace("10^(9e15)", "1e1000")
+            try:
+                gen.validate_level2(changed)
+            except gen.TutorialContentError:
+                continue
+            raise SystemExit("FAIL: accepted invalid endgame mutation " + mutation)
+        print("PASS: endgame formula, variable, old goal and completion mutations rejected")
+        PY
         sha256sum scripts/payload/assets/oreki_tutorial.txt
     - uses: actions/upload-artifact@v4
       with:
