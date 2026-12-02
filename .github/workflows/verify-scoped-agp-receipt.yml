@@ -23,7 +23,7 @@ on:
           - publish
           - consume
 concurrency:
-  group: scoped-agp-receipt-verification
+  group: scoped-agp-receipt-${{ inputs.pr_number }}-${{ inputs.build_run_id }}
   cancel-in-progress: false
 permissions:
   contents: read

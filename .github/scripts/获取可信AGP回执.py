@@ -192,12 +192,18 @@ def verify_and_publish(api, repo, pr_number, run_id, verifier_sha, web_sha, trus
     return result
 
 
+def positive_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", value):
+        raise ValueError("invalid canonical identifier")
+    return int(value)
+
+
 def main():
     try:
         if os.environ.get("VERIFY_MODE") not in ("publish", "consume"):
             raise ValueError("invalid verification mode")
         result = verify_and_publish(GitHub(os.environ.get("GH_TOKEN")), os.environ["GITHUB_REPOSITORY"],
-                                    int(os.environ["PR_NUMBER"]), int(os.environ["BUILD_RUN_ID"]),
+                                    positive_id(os.environ["PR_NUMBER"]), positive_id(os.environ["BUILD_RUN_ID"]),
                                     os.environ["GITHUB_SHA"], os.environ["WEB_SHA"], _producer_policy.PRODUCER_COMMITS,
                                     consume=os.environ.get("VERIFY_MODE") == "consume")
         print(json.dumps(result, sort_keys=True))

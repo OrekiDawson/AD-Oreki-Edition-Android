@@ -71,6 +71,12 @@ def verify(api):
 
 
 class APIContract(unittest.TestCase):
+    def test_dispatch_identifiers_are_canonical_before_publication(self):
+        self.assertEqual(fetch.positive_id("12"), 12)
+        for value in ("0", "012", "+12", " 12", "12 ", "1e1", "１２", "1" * 21):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError): fetch.positive_id(value)
+
     def test_valid_fixture_round_trip(self):
         self.assertEqual(verify(FakeAPI())["source_sha"], fixtures.SOURCE)
     def test_changed_pr_head_after_read_rejected(self):
