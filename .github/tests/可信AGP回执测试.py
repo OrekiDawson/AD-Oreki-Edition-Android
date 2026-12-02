@@ -76,4 +76,5 @@ class Contract(unittest.TestCase):
         a[4]=b.getvalue(); a[3]["digest"]="sha256:"+hashlib.sha256(a[4]).hexdigest()
         with self.assertRaises(ValueError): verify(*a)
 
-unittest.main()
+if __name__ == "__main__":
+    unittest.main()
