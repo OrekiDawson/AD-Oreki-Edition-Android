@@ -2,6 +2,7 @@ import copy
 import importlib.util
 import unittest
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -26,6 +27,8 @@ class FakeAPI:
         self.after_head = None
         self.pr_calls = 0
         self.partial = False
+        self.published = []
+        self.producer_ancestor = True
     def json(self, path):
         if path.endswith("/branches/main"): return copy.deepcopy(self.branch)
         if path.endswith("/pulls/12"):
@@ -34,6 +37,8 @@ class FakeAPI:
             if self.pr_calls > 1 and self.after_head: result["head"]["sha"] = self.after_head
             return result
         if path.endswith("/actions/runs/7"): return copy.deepcopy(self.run)
+        if "/compare/" in path:
+            return {"merge_base_commit": {"sha": fixtures.WORKFLOW if self.producer_ancestor else "f" * 40}}
         if "/jobs?" in path: return {"total_count": len(self.jobs) + self.partial, "jobs": copy.deepcopy(self.jobs)}
         if "/artifacts?" in path: return {"total_count": len(self.artifacts), "artifacts": copy.deepcopy(self.artifacts)}
         if path.endswith("/actions/artifacts/9"): return copy.deepcopy(self.artifact)
@@ -41,10 +46,12 @@ class FakeAPI:
     def get(self, path, limit):
         assert path.endswith("/actions/artifacts/9/zip") and limit == 65536
         return self.archive
+    def post_check(self, repo, head, run_id):
+        self.published.append((repo, head, run_id))
 
 
 def verify(api):
-    return fetch.verify_from_api(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB)
+    return fetch.verify_from_api(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
 
 
 class APIContract(unittest.TestCase):
@@ -53,6 +60,30 @@ class APIContract(unittest.TestCase):
     def test_changed_pr_head_after_read_rejected(self):
         api = FakeAPI(); api.after_head = "e" * 40
         with self.assertRaises(ValueError): verify(api)
+    def test_pinned_producer_survives_unrelated_main_update(self):
+        api = FakeAPI(); new_main = "f" * 40
+        api.branch["commit"]["sha"] = new_main
+        result = fetch.verify_from_api(api, "owner/android", 12, 7, new_main, fixtures.WEB, [fixtures.WORKFLOW])
+        self.assertEqual(result["source_sha"], fixtures.SOURCE)
+        api.producer_ancestor = False
+        with self.assertRaises(ValueError):
+            fetch.verify_from_api(api, "owner/android", 12, 7, new_main, fixtures.WEB, [fixtures.WORKFLOW])
+        with self.assertRaises(ValueError):
+            fetch.verify_from_api(FakeAPI(), "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [])
+    def test_publish_only_verified_head_and_reject_race(self):
+        api = FakeAPI()
+        fetch.verify_and_publish(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
+        self.assertEqual(api.published, [("owner/android", fixtures.SOURCE, 7)])
+        api = FakeAPI(); original = api.json
+        def changed_before_publish(path):
+            result = original(path)
+            if path.endswith("/pulls/12") and api.pr_calls == 3:
+                result["head"]["sha"] = "e" * 40
+            return result
+        api.json = changed_before_publish
+        with self.assertRaises(ValueError):
+            fetch.verify_and_publish(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
+        self.assertEqual(api.published, [])
     def test_untrusted_and_incomplete_sources_rejected(self):
         mutations = [
             lambda a: a.pr["head"]["repo"].update(full_name="attacker/repo"),
@@ -76,6 +107,23 @@ class APIContract(unittest.TestCase):
         self.assertIsNone(redirected.get_header("Authorization"))
         with self.assertRaises(ValueError):
             handler.redirect_request(req, None, 302, "", {}, "http://storage.example/object")
+    def test_check_api_request_binds_verified_sha(self):
+        class Response:
+            status = 201
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+        client = fetch.GitHub("test-token")
+        opener = mock.Mock()
+        opener.open.return_value = Response()
+        with mock.patch.object(fetch.urllib.request, "build_opener", return_value=opener):
+            client.post_check("owner/android", fixtures.SOURCE, 7)
+        request = opener.open.call_args.args[0]
+        import json
+        data = json.loads(request.data)
+        self.assertEqual(request.full_url, "https://api.github.com/repos/owner/android/check-runs")
+        self.assertEqual(data["head_sha"], fixtures.SOURCE)
+        self.assertEqual(data["name"], fetch.CHECK_NAME)
+        self.assertEqual(data["conclusion"], "success")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,11 @@ from pathlib import Path
 _spec = importlib.util.spec_from_file_location("trusted_receipt", Path(__file__).with_name("可信AGP回执.py"))
 _contract = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_contract)
+_policy_spec = importlib.util.spec_from_file_location("producer_policy", Path(__file__).with_name("可信AGP生产版本.py"))
+_producer_policy = importlib.util.module_from_spec(_policy_spec)
+_policy_spec.loader.exec_module(_producer_policy)
 WORKFLOW = ".github/workflows/r135-protected-cloud-avd.yml"
+CHECK_NAME = "Scoped AGP debug receipt (same repository)"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -50,6 +54,26 @@ class GitHub:
     def json(self, path):
         return json.loads(self.get(path))
 
+    def post_check(self, repo, head, run_id):
+        payload = json.dumps({"name": CHECK_NAME, "head_sha": head, "status": "completed",
+                              "conclusion": "success", "output": {
+                                  "title": "Scoped debug AGP receipt verified",
+                                  "summary": "Same-repository debug AGP evidence verified for run " + str(run_id) +
+                                             ". This does not assert release or device acceptance."}}).encode()
+        request = urllib.request.Request("https://api.github.com/repos/" + repo + "/check-runs",
+            data=payload, method="POST", headers={"Authorization": "Bearer " + self.token,
+            "Accept": "application/vnd.github+json", "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "scoped-agp-receipt-verifier"})
+        # Never redirect a token-bearing write to a different host.
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
+            if response.status != 201:
+                raise ValueError("check publication failed")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("unexpected check publication redirect")
+
 
 def checked_pr(data, repo, number):
     if (data.get("number") != number or data.get("state") != "open" or
@@ -63,19 +87,27 @@ def checked_pr(data, repo, number):
     return head
 
 
-def verify_from_api(api, repo, pr_number, run_id, workflow_sha, web_sha):
+def verify_from_api(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted_producers):
     if (not isinstance(repo, str) or not REPO.fullmatch(repo) or
             type(pr_number) is not int or pr_number < 1 or
             type(run_id) is not int or run_id < 1 or
-            not all(isinstance(s, str) and SHA.fullmatch(s) for s in (workflow_sha, web_sha))):
+            not all(isinstance(s, str) and SHA.fullmatch(s) for s in (verifier_sha, web_sha)) or
+            not isinstance(trusted_producers, list) or
+            not all(isinstance(s, str) and SHA.fullmatch(s) for s in trusted_producers)):
         raise ValueError("invalid verification policy")
     root = "repos/" + repo
     branch = root + "/branches/main"
     pr = root + "/pulls/" + str(pr_number)
-    if api.json(branch).get("commit", {}).get("sha") != workflow_sha:
+    if api.json(branch).get("commit", {}).get("sha") != verifier_sha:
         raise ValueError("trusted main changed")
     head = checked_pr(api.json(pr), repo, pr_number)
     run = api.json(root + "/actions/runs/" + str(run_id))
+    producer_sha = run.get("head_sha")
+    if producer_sha not in trusted_producers:
+        raise ValueError("producer version not approved")
+    comparison = api.json(root + "/compare/" + producer_sha + "..." + verifier_sha)
+    if comparison.get("merge_base_commit", {}).get("sha") != producer_sha:
+        raise ValueError("producer is not an ancestor of trusted main")
     jobs_data = api.json(root + "/actions/runs/" + str(run_id) + "/jobs?per_page=100")
     artifacts = api.json(root + "/actions/runs/" + str(run_id) + "/artifacts?per_page=100")
     jobs = jobs_data.get("jobs")
@@ -91,20 +123,29 @@ def verify_from_api(api, repo, pr_number, run_id, workflow_sha, web_sha):
     if artifact.get("id") != artifact_id:
         raise ValueError("artifact identity mismatch")
     archive = api.get(root + "/actions/artifacts/" + str(artifact_id) + "/zip", limit=65536)
-    policy = {"repository": repo, "workflow_path": WORKFLOW, "workflow_sha": workflow_sha,
+    policy = {"repository": repo, "workflow_path": WORKFLOW, "workflow_sha": producer_sha,
               "source_sha": head, "web_sha": web_sha}
     result = _contract.verify(policy, run, jobs, artifact, archive, head)
     if (run.get("id") != run_id or checked_pr(api.json(pr), repo, pr_number) != head or
-            api.json(branch).get("commit", {}).get("sha") != workflow_sha):
+            api.json(branch).get("commit", {}).get("sha") != verifier_sha):
         raise ValueError("identity changed during verification")
+    return result
+
+
+def verify_and_publish(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted_producers):
+    result = verify_from_api(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted_producers)
+    # Publication always targets the verified SHA, never a newly fetched head.
+    if checked_pr(api.json("repos/" + repo + "/pulls/" + str(pr_number)), repo, pr_number) != result["source_sha"]:
+        raise ValueError("PR head changed before publication")
+    api.post_check(repo, result["source_sha"], run_id)
     return result
 
 
 def main():
     try:
-        result = verify_from_api(GitHub(os.environ.get("GH_TOKEN")), os.environ["GITHUB_REPOSITORY"],
-                                 int(os.environ["PR_NUMBER"]), int(os.environ["BUILD_RUN_ID"]),
-                                 os.environ["GITHUB_SHA"], os.environ["WEB_SHA"])
+        result = verify_and_publish(GitHub(os.environ.get("GH_TOKEN")), os.environ["GITHUB_REPOSITORY"],
+                                    int(os.environ["PR_NUMBER"]), int(os.environ["BUILD_RUN_ID"]),
+                                    os.environ["GITHUB_SHA"], os.environ["WEB_SHA"], _producer_policy.PRODUCER_COMMITS)
         print(json.dumps(result, sort_keys=True))
     except (ValueError, TypeError, KeyError, OSError, urllib.error.URLError):
         raise SystemExit("BLOCKED: trusted AGP evidence unavailable or identity mismatch") from None
