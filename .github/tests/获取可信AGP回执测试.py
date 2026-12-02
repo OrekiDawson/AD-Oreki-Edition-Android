@@ -1,5 +1,8 @@
 import copy
 import importlib.util
+import os
+import subprocess
+import tempfile
 import unittest
 import urllib.request
 from unittest import mock
@@ -29,16 +32,21 @@ class FakeAPI:
         self.partial = False
         self.published = []
         self.producer_ancestor = True
+        self.branch_calls = 0
+        self.branch_change_after = None
     def json(self, path):
-        if path.endswith("/branches/main"): return copy.deepcopy(self.branch)
+        if path.endswith("/branches/main"):
+            self.branch_calls += 1
+            branch = copy.deepcopy(self.branch)
+            if self.branch_change_after and self.branch_calls >= self.branch_change_after:
+                branch["commit"]["sha"] = "e" * 40
+            return branch
         if path.endswith("/pulls/12"):
             self.pr_calls += 1
             result = copy.deepcopy(self.pr)
             if self.pr_calls > 1 and self.after_head: result["head"]["sha"] = self.after_head
             return result
         if path.endswith("/actions/runs/7"): return copy.deepcopy(self.run)
-        if "/compare/" in path:
-            return {"merge_base_commit": {"sha": fixtures.WORKFLOW if self.producer_ancestor else "f" * 40}}
         if "/jobs?" in path: return {"total_count": len(self.jobs) + self.partial, "jobs": copy.deepcopy(self.jobs)}
         if "/artifacts?" in path: return {"total_count": len(self.artifacts), "artifacts": copy.deepcopy(self.artifacts)}
         if path.endswith("/actions/artifacts/9"): return copy.deepcopy(self.artifact)
@@ -46,8 +54,10 @@ class FakeAPI:
     def get(self, path, limit):
         assert path.endswith("/actions/artifacts/9/zip") and limit == 65536
         return self.archive
-    def post_check(self, repo, head, run_id):
-        self.published.append((repo, head, run_id))
+    def is_ancestor(self, producer, verifier):
+        return self.producer_ancestor
+    def post_check(self, repo, head, run_id, policy_sha):
+        self.published.append((repo, head, run_id, policy_sha))
 
 
 def verify(api):
@@ -73,7 +83,7 @@ class APIContract(unittest.TestCase):
     def test_publish_only_verified_head_and_reject_race(self):
         api = FakeAPI()
         fetch.verify_and_publish(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
-        self.assertEqual(api.published, [("owner/android", fixtures.SOURCE, 7)])
+        self.assertEqual(api.published, [("owner/android", fixtures.SOURCE, 7, fixtures.WORKFLOW)])
         api = FakeAPI(); original = api.json
         def changed_before_publish(path):
             result = original(path)
@@ -81,6 +91,10 @@ class APIContract(unittest.TestCase):
                 result["head"]["sha"] = "e" * 40
             return result
         api.json = changed_before_publish
+        with self.assertRaises(ValueError):
+            fetch.verify_and_publish(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
+        self.assertEqual(api.published, [])
+        api = FakeAPI(); api.branch_change_after = 3
         with self.assertRaises(ValueError):
             fetch.verify_and_publish(api, "owner/android", 12, 7, fixtures.WORKFLOW, fixtures.WEB, [fixtures.WORKFLOW])
         self.assertEqual(api.published, [])
@@ -116,7 +130,7 @@ class APIContract(unittest.TestCase):
         opener = mock.Mock()
         opener.open.return_value = Response()
         with mock.patch.object(fetch.urllib.request, "build_opener", return_value=opener):
-            client.post_check("owner/android", fixtures.SOURCE, 7)
+            client.post_check("owner/android", fixtures.SOURCE, 7, fixtures.WORKFLOW)
         request = opener.open.call_args.args[0]
         import json
         data = json.loads(request.data)
@@ -124,6 +138,31 @@ class APIContract(unittest.TestCase):
         self.assertEqual(data["head_sha"], fixtures.SOURCE)
         self.assertEqual(data["name"], fetch.CHECK_NAME)
         self.assertEqual(data["conclusion"], "success")
+        self.assertIn(fixtures.WORKFLOW, data["output"]["summary"])
+
+    def test_real_git_ancestry_with_large_unrelated_diff(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args], stderr=subprocess.DEVNULL, text=True).strip()
+            git("init", "-q")
+            path = Path(directory) / "unrelated.txt"
+            path.write_text("base\n")
+            git("add", "unrelated.txt")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+            old = git("rev-parse", "HEAD")
+            path.write_text("large unrelated change\n" * 70000)
+            git("add", "unrelated.txt")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "new")
+            new = git("rev-parse", "HEAD")
+            cwd = os.getcwd()
+            try:
+                os.chdir(directory)
+                api = fetch.GitHub("synthetic-token")
+                self.assertTrue(api.is_ancestor(old, new))
+                self.assertFalse(api.is_ancestor(new, old))
+                with self.assertRaises(ValueError): api.is_ancestor("f" * 40, new)
+            finally:
+                os.chdir(cwd)
 
 
 if __name__ == "__main__":

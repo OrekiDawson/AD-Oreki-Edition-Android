@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -54,11 +55,21 @@ class GitHub:
     def json(self, path):
         return json.loads(self.get(path))
 
-    def post_check(self, repo, head, run_id):
+    def is_ancestor(self, producer_sha, verifier_sha):
+        env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
+        result = subprocess.run(["git", "merge-base", "--is-ancestor", producer_sha, verifier_sha],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                env=env, timeout=30, check=False)
+        if result.returncode not in (0, 1):
+            raise ValueError("cannot establish producer ancestry")
+        return result.returncode == 0
+
+    def post_check(self, repo, head, run_id, policy_sha):
         payload = json.dumps({"name": CHECK_NAME, "head_sha": head, "status": "completed",
                               "conclusion": "success", "output": {
                                   "title": "Scoped debug AGP receipt verified",
                                   "summary": "Same-repository debug AGP evidence verified for run " + str(run_id) +
+                                             "; verifier policy main SHA " + policy_sha +
                                              ". This does not assert release or device acceptance."}}).encode()
         request = urllib.request.Request("https://api.github.com/repos/" + repo + "/check-runs",
             data=payload, method="POST", headers={"Authorization": "Bearer " + self.token,
@@ -105,8 +116,7 @@ def verify_from_api(api, repo, pr_number, run_id, verifier_sha, web_sha, trusted
     producer_sha = run.get("head_sha")
     if producer_sha not in trusted_producers:
         raise ValueError("producer version not approved")
-    comparison = api.json(root + "/compare/" + producer_sha + "..." + verifier_sha)
-    if comparison.get("merge_base_commit", {}).get("sha") != producer_sha:
+    if not api.is_ancestor(producer_sha, verifier_sha):
         raise ValueError("producer is not an ancestor of trusted main")
     jobs_data = api.json(root + "/actions/runs/" + str(run_id) + "/jobs?per_page=100")
     artifacts = api.json(root + "/actions/runs/" + str(run_id) + "/artifacts?per_page=100")
@@ -137,7 +147,9 @@ def verify_and_publish(api, repo, pr_number, run_id, verifier_sha, web_sha, trus
     # Publication always targets the verified SHA, never a newly fetched head.
     if checked_pr(api.json("repos/" + repo + "/pulls/" + str(pr_number)), repo, pr_number) != result["source_sha"]:
         raise ValueError("PR head changed before publication")
-    api.post_check(repo, result["source_sha"], run_id)
+    if api.json("repos/" + repo + "/branches/main").get("commit", {}).get("sha") != verifier_sha:
+        raise ValueError("trusted main changed before publication")
+    api.post_check(repo, result["source_sha"], run_id, verifier_sha)
     return result
 
 
@@ -147,7 +159,7 @@ def main():
                                     int(os.environ["PR_NUMBER"]), int(os.environ["BUILD_RUN_ID"]),
                                     os.environ["GITHUB_SHA"], os.environ["WEB_SHA"], _producer_policy.PRODUCER_COMMITS)
         print(json.dumps(result, sort_keys=True))
-    except (ValueError, TypeError, KeyError, OSError, urllib.error.URLError):
+    except (ValueError, TypeError, KeyError, OSError, urllib.error.URLError, subprocess.TimeoutExpired):
         raise SystemExit("BLOCKED: trusted AGP evidence unavailable or identity mismatch") from None
 
 

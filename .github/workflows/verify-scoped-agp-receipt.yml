@@ -30,6 +30,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify evidence and publish to verified PR head
         env:
           GH_TOKEN: ${{ github.token }}
