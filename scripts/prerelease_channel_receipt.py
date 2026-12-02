@@ -3,9 +3,10 @@ import argparse
 import json
 import re
 from pathlib import Path
+from prerelease_pair_guard import release_tag
 
 def build_receipt(*, run_id, candidate_id, verification_id, apk_sha256,
-                  acceptance_commit, bind_outcome, github_outcome, notes_only, metadata):
+                  acceptance_commit, bind_outcome, github_outcome, notes_only, metadata, pair_outcome=""):
     if not all(isinstance(n, int) and not isinstance(n, bool) and n > 0
                for n in (run_id, candidate_id, verification_id)) or candidate_id == verification_id:
         raise ValueError("invalid run identifiers")
@@ -17,6 +18,8 @@ def build_receipt(*, run_id, candidate_id, verification_id, apk_sha256,
         raise ValueError("invalid bind outcome")
     if github_outcome not in ("success", "failure", "cancelled", "skipped", ""):
         raise ValueError("invalid GitHub outcome")
+    if pair_outcome not in ("success", "failure", "cancelled", "skipped", ""):
+        raise ValueError("invalid pair outcome")
     source = None
     tag = None
     if bind_outcome == "success":
@@ -30,10 +33,10 @@ def build_receipt(*, run_id, candidate_id, verification_id, apk_sha256,
             raise ValueError("invalid bound version")
         if metadata.get("candidate_run_id") != candidate_id:
             raise ValueError("candidate run mismatch")
-        tag = f"android-prerelease-{version}-{apk_sha256[:8]}"
+        tag = release_tag(version, apk_sha256, True)
     if notes_only:
         github_status = "NOT RUN"
-    elif bind_outcome != "success":
+    elif bind_outcome != "success" or pair_outcome != "success":
         github_status = "BLOCKED"
     elif github_outcome == "success":
         github_status = "PASS"
@@ -61,6 +64,7 @@ def main():
     parser.add_argument("--acceptance-commit", required=True)
     parser.add_argument("--bind-outcome", default="")
     parser.add_argument("--github-outcome", default="")
+    parser.add_argument("--pair-outcome", default="")
     parser.add_argument("--notes-only", choices=("true", "false"), required=True)
     parser.add_argument("--metadata", required=True)
     parser.add_argument("--output", required=True)
@@ -72,7 +76,7 @@ def main():
         verification_id=args.verification_id, apk_sha256=args.apk_sha256,
         acceptance_commit=args.acceptance_commit, bind_outcome=args.bind_outcome,
         github_outcome=args.github_outcome, notes_only=args.notes_only == "true",
-        metadata=metadata)
+        metadata=metadata, pair_outcome=args.pair_outcome)
     Path(args.output).write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print("four-channel pre-release receipt: partial; no cloud transfer attempted")
 

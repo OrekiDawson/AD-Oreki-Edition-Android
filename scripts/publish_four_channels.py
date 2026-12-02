@@ -48,6 +48,7 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from prerelease_pair_guard import release_tag
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -902,10 +903,12 @@ def github_publish(repo: str | None, version: str, apk: Path, apk_info: dict[str
                    dry_run: bool, title: str | None, notes_file: Path | None,
                    github_target: str = "main", no_promote: bool = False) -> str:
     """[R97] 与云盘同理：附件必须来自本次 `--apk`，不能读本地 latest 的旧包。"""
+    if no_promote and not dry_run:
+        raise RuntimeError("BLOCKED: pre-release GitHub transfer requires the paired-artifact workflow")
     if not repo:
         raise RuntimeError("无法解析 GitHub owner/repo")
     sha_prefix = str(apk_info["sha256"])[:8]
-    tag = f"android-update-{version}-{sha_prefix}"
+    tag = release_tag(version, str(apk_info["sha256"]), no_promote)
     if sha256_file(apk) != apk_info["sha256"]:
         raise RuntimeError("github: 待上传 APK 与已验证摘要不一致，拒绝上传")
     # [R96 规则更新] 本地已不建版本归档，`.sha256` 现场生成在同一临时目录，
@@ -1230,6 +1233,9 @@ def main() -> int:
         raise RuntimeError("需要同时提供 --apk 和 --version")
     if not VERSION_RE.fullmatch(args.version):
         raise RuntimeError("--version 必须是数字版本号，例如 3.21.0；不能使用 R96 任务编号")
+
+    if args.no_promote and not args.dry_run:
+        raise RuntimeError("BLOCKED: pre-release component lacks verified APK/idsig pair transfer; use the gated workflow")
 
     apk = Path(args.apk).expanduser().resolve()
     apk_info = inspect_apk(apk)

@@ -124,6 +124,14 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/compare/$source_sha...$ACCEPTANCE_COMMIT" |
             jq -e '.status == "ahead" or .status == "identical"' >/dev/null
 
+      - name: Require verified APK and V4 idsig pair
+        id: pair_evidence
+        if: ${{ inputs.update_published_notes != true }}
+        run: |
+          set -euo pipefail
+          python3 scripts/prerelease_pair_guard.py --expected-sha "$EXPECTED_SHA" \
+            --candidate-id "$CANDIDATE_ID" --verification-id "$VERIFY_ID"
+
       - name: Publish GitHub Pre-release
         id: publish_github
         env:
@@ -132,11 +140,12 @@ jobs:
           set -euo pipefail
           source_sha="$(jq -r .source_sha candidate/candidate-metadata.json)"
           version="$(jq -er '.versionName | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' candidate/candidate-metadata.json)"
-          tag="android-prerelease-$version-${EXPECTED_SHA:0:8}"
+          tag="$(python3 scripts/prerelease_pair_guard.py --tag --version "$version" --expected-sha "$EXPECTED_SHA")"
           latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
           apk="AD-Oreki-Edition-$version-PreRelease.apk"
           title="Android $version 手机实测预发布"
           cp candidate/antimatter-dimensions.apk "$apk"
+          [[ "$(sha256sum "$apk" | cut -d' ' -f1)" == "$EXPECTED_SHA" ]]
           printf '%s  %s\n' "$EXPECTED_SHA" "$apk" > "$apk.sha256"
           if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent; then
             [[ "$UPDATE_PUBLISHED_NOTES" != true ]]
@@ -162,7 +171,13 @@ jobs:
             [[ "$draft" == true ]] || { echo "::error::Published release notes differ from reviewed evidence"; exit 1; }
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file 发布说明.md
           fi
-          for file in "$apk" "$apk.sha256"; do
+          files=("$apk" "$apk.sha256")
+          if [[ "$UPDATE_PUBLISHED_NOTES" != true ]]; then
+            cp candidate/antimatter-dimensions.apk.idsig "$apk.idsig"
+            [[ "$(sha256sum "$apk.idsig" | cut -d' ' -f1)" == "$(jq -er .idsig.sha256 candidate/signing-provenance.json)" ]]
+            files+=("$apk.idsig")
+          fi
+          for file in "${files[@]}"; do
             digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
             assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.assets')"
             if [[ "$draft" == true ]] && ! jq -e --arg name "$file" 'any(.[]; .name == $name)' <<< "$assets" >/dev/null; then
@@ -190,13 +205,14 @@ jobs:
         env:
           BIND_OUTCOME: ${{ steps.bind_evidence.outcome }}
           GITHUB_OUTCOME: ${{ steps.publish_github.outcome }}
+          PAIR_OUTCOME: ${{ steps.pair_evidence.outcome }}
         run: |
           set -euo pipefail
           python3 scripts/prerelease_channel_receipt.py \
             --run-id "$GITHUB_RUN_ID" --candidate-id "$CANDIDATE_ID" \
             --verification-id "$VERIFY_ID" --apk-sha256 "$EXPECTED_SHA" \
             --acceptance-commit "$ACCEPTANCE_COMMIT" --bind-outcome "$BIND_OUTCOME" \
-            --github-outcome "$GITHUB_OUTCOME" --notes-only "$UPDATE_PUBLISHED_NOTES" \
+            --github-outcome "$GITHUB_OUTCOME" --pair-outcome "$PAIR_OUTCOME" --notes-only "$UPDATE_PUBLISHED_NOTES" \
             --metadata candidate/candidate-metadata.json --output prerelease-channel-receipt.json
 
       - name: Upload pre-release channel receipt
