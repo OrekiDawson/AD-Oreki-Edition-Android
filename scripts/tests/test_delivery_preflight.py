@@ -511,7 +511,7 @@ class PrereleaseChannelReceiptTests(unittest.TestCase):
         import prerelease_channel_receipt as r
         data = dict(run_id=1, candidate_id=2, verification_id=3,
                     apk_sha256="a" * 64, acceptance_commit="b" * 40,
-                    bind_outcome="success", github_outcome="success", notes_only=False,
+                    bind_outcome="success", github_outcome="success", pair_outcome="success", notes_only=False,
                     metadata={"sha256": "a" * 64, "source_sha": "c" * 40,
                               "versionName": "3.21.0", "candidate_run_id": 2})
         result = r.build_receipt(**data)
