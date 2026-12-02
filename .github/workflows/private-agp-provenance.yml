@@ -94,8 +94,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          head="${EVENT_HEAD:-$(gh api "repos/$GITHUB_REPOSITORY/pulls/334" --jq '.head.sha')}"
+          readonly expected_head=61d65c58774ef9653ccd1d035481868d45e843cc
+          head="${EVENT_HEAD:-$expected_head}"
           [[ "$head" =~ ^[0-9a-f]{40}$ ]]
           conclusion=failure
-          test "$OUTCOME" != success || conclusion=success
+          current="$(gh api "repos/$GITHUB_REPOSITORY/pulls/334" --jq '.head.sha')"
+          if [[ "$OUTCOME" == success && "$head" == "$expected_head" && "$current" == "$expected_head" ]]; then
+            conclusion=success
+          fi
           gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs"             -f name='Private AGP provenance' -f head_sha="$head"             -f status=completed -f conclusion="$conclusion"             -f output[title]='Private AGP provenance'             -f output[summary]="Verification result: $conclusion. Scope: private AGP build evidence only; the existing public AGP job is independent."
