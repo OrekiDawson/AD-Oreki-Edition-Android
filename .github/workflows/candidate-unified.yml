@@ -124,6 +124,16 @@ jobs:
       OREKI_RUNNER_ASSETS: ${{ github.workspace }}/.oreki-private/assets
     timeout-minutes: 120
     steps:
+      - name: Require protected cloud input configuration
+        env:
+          OREKI_BUILD_INPUT_OBJECT: ${{ secrets.OREKI_BUILD_INPUT_RCLONE_OBJECT }}
+          OREKI_BUILD_INPUT_CONFIG_B64: ${{ secrets.OREKI_BUILD_INPUT_RCLONE_CONFIG_B64 }}
+          OREKI_BUILD_BUNDLE_SHA256: ${{ vars.OREKI_BUILD_BUNDLE_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ -n "$OREKI_BUILD_INPUT_OBJECT" ]] || { echo "::error::BLOCKED: protected input object is not configured"; exit 1; }
+          [[ -n "$OREKI_BUILD_INPUT_CONFIG_B64" ]] || { echo "::error::BLOCKED: protected input credential is not configured"; exit 1; }
+          [[ "$OREKI_BUILD_BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::BLOCKED: pinned input SHA-256 is missing or invalid"; exit 1; }
       - name: Prepare hosted Android SDK and Gradle
         uses: actions/setup-java@v6
         with:

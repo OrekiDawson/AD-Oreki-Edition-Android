@@ -38,6 +38,10 @@ class UnifiedMigrationTests(unittest.TestCase):
         self.assertIn("secrets.OREKI_BUILD_INPUT_RCLONE_OBJECT", text)
         self.assertIn("secrets.OREKI_BUILD_INPUT_RCLONE_CONFIG_B64", text)
         self.assertIn("python3 source/scripts/fetch_build_bundle.py", text)
+        self.assertLess(text.index("Require protected cloud input configuration"),
+                        text.index("Prepare hosted Android SDK and Gradle"))
+        self.assertIn("protected input object is not configured", text)
+        self.assertIn("protected input credential is not configured", text)
         self.assertNotIn("OREKI_BUILD_BUNDLE_URL", text)
         self.assertNotIn("OREKI_BUILD_BUNDLE_TOKEN", text)
         self.assertIn("tar.extractall(root, filter='data')", text)
