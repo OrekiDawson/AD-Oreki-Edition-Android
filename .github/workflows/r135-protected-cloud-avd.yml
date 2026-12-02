@@ -207,9 +207,9 @@ jobs:
         umask 077
         archive="$RUNNER_TEMP/oreki-build-inputs.tar.gz"
         python3 "$GITHUB_WORKSPACE/trusted-workflow/scripts/fetch_build_bundle.py"
-        python3 - "$archive" "$GITHUB_WORKSPACE/.oreki-private" <<'PY'
+        python3 - "$archive" "$GITHUB_WORKSPACE/.oreki-private" "$PR_NUMBER" <<'PY'
         import pathlib, shutil, sys, tarfile, tempfile
-        archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+        archive, root, pr_number = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
         if root.exists() or root.is_symlink():
             raise SystemExit('FAIL: build input destination already exists')
         limit = min(20 * 1024**3, shutil.disk_usage(root.parent).free // 2)
@@ -232,15 +232,17 @@ jobs:
                         raise SystemExit('FAIL: excessive unpacked build input bundle size')
                     tar.extract(member, stage, filter='data')
                     tar.members.clear()
-            for relative in ('assets/apktool.jar',
+            required = ('assets/apktool.jar',
                          'assets/work-splits/mdpi_decoded_321/apktool.yml',
                          'baseline/current/apktool.yml',
                          'baseline/current/AndroidManifest.xml',
                          'baseline/current/res/values/public.xml',
                          'assets/work-splits/mdpi_decoded_321/res/values/public.xml',
                          'legacy/apktool.yml',
-                         'gamejar/game-hybrid-sig.jar',
-                         'gamejar/m01-baseline.kt'):
+                         'gamejar/game-hybrid-sig.jar')
+            if not pr_number:
+                required += ('gamejar/m01-baseline.kt',)
+            for relative in required:
                 if not (stage / relative).is_file():
                     raise SystemExit('FAIL: missing pinned build resource ' + relative)
             stage.rename(root)
