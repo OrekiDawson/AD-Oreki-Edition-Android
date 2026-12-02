@@ -93,6 +93,7 @@ jobs:
           path: verification
 
       - name: Bind APK, independent receipt and AVD results
+        id: bind_evidence
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -124,6 +125,7 @@ jobs:
             jq -e '.status == "ahead" or .status == "identical"' >/dev/null
 
       - name: Publish GitHub Pre-release
+        id: publish_github
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -181,3 +183,27 @@ jobs:
                 ((.body | rtrimstr("\n")) == ($notes | rtrimstr("\n")))) | .url'
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$source_sha" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$latest" ]]
+
+
+      - name: Record actual pre-release channel coverage
+        if: ${{ always() }}
+        env:
+          BIND_OUTCOME: ${{ steps.bind_evidence.outcome }}
+          GITHUB_OUTCOME: ${{ steps.publish_github.outcome }}
+        run: |
+          set -euo pipefail
+          python3 scripts/prerelease_channel_receipt.py \
+            --run-id "$GITHUB_RUN_ID" --candidate-id "$CANDIDATE_ID" \
+            --verification-id "$VERIFY_ID" --apk-sha256 "$EXPECTED_SHA" \
+            --acceptance-commit "$ACCEPTANCE_COMMIT" --bind-outcome "$BIND_OUTCOME" \
+            --github-outcome "$GITHUB_OUTCOME" --notes-only "$UPDATE_PUBLISHED_NOTES" \
+            --metadata candidate/candidate-metadata.json --output prerelease-channel-receipt.json
+
+      - name: Upload pre-release channel receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-prerelease-channel-receipt-${{ github.run_id }}
+          path: prerelease-channel-receipt.json
+          if-no-files-found: error
+          retention-days: 30

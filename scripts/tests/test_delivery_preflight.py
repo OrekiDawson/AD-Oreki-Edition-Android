@@ -504,3 +504,25 @@ class GithubReleaseReadbackTests(unittest.TestCase):
         for entry, tag in bad:
             with self.subTest(entry=entry, tag=tag), self.assertRaises(RuntimeError):
                 check(entry, tag, sha, 7, "app.apk", source, True)
+
+
+class PrereleaseChannelReceiptTests(unittest.TestCase):
+    def test_success_is_partial_and_bound_to_actual_metadata(self):
+        import prerelease_channel_receipt as r
+        data = dict(run_id=1, candidate_id=2, verification_id=3,
+                    apk_sha256="a" * 64, acceptance_commit="b" * 40,
+                    bind_outcome="success", github_outcome="success", notes_only=False,
+                    metadata={"sha256": "a" * 64, "source_sha": "c" * 40,
+                              "versionName": "3.21.0", "candidate_run_id": 2})
+        result = r.build_receipt(**data)
+        self.assertEqual(result["channels"]["github"]["status"], "PASS")
+        self.assertEqual([result["channels"][x]["status"] for x in ("onedrive", "gdrive", "local")],
+                         ["NOT RUN"] * 3)
+        self.assertFalse(result["four_channel_complete"])
+        self.assertEqual(result["channels"]["github"]["tag"], "android-prerelease-3.21.0-aaaaaaaa")
+        for changed in ({"bind_outcome": "failure", "metadata": None},
+                        {"notes_only": True}, {"github_outcome": "failure"}):
+            with self.subTest(changed=changed):
+                self.assertNotEqual(r.build_receipt(**{**data, **changed})["channels"]["github"]["status"], "PASS")
+        with self.assertRaises(ValueError):
+            r.build_receipt(**{**data, "metadata": {**data["metadata"], "sha256": "d" * 64}})
