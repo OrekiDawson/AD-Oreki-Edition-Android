@@ -869,9 +869,38 @@ def release_title_for(version: str, sha_prefix: str) -> str:
     """GitHub Release 标题：本次更新的概括（不是任务编号）。"""
     return f"Android {version} 更新（{sha_prefix}）"
 
+def validate_github_release_readback(release: dict, tag_sha: str, expected_sha: str,
+                                     expected_size: int, asset_name: str,
+                                     expected_source: str, no_promote: bool) -> None:
+    """Fail closed unless GitHub reports the exact uploaded APK and source commit."""
+    if tag_sha != expected_source:
+        raise RuntimeError("github: 标签源码与已验证源码不一致")
+    if release.get("draft") is not False or (no_promote and release.get("prerelease") is not True):
+        raise RuntimeError("github: Release 状态不符合预发布要求")
+    assets = [item for item in release.get("assets", []) if item.get("name") == asset_name]
+    if (len(assets) != 1 or assets[0].get("state") != "uploaded" or
+            assets[0].get("size") != expected_size or
+            assets[0].get("digest") != "sha256:" + expected_sha):
+        raise RuntimeError("github: APK 资产摘要、大小或上传状态不一致")
+
+
+def readback_github_release(repo: str, tag: str, github_target: str,
+                            apk_info: dict, asset_name: str, no_promote: bool) -> None:
+    def get(endpoint: str) -> dict:
+        return json.loads(run(["gh", "api", endpoint], check=True, timeout=60).stdout)
+    release = get(f"repos/{repo}/releases/tags/{tag}")
+    tag_sha = get(f"repos/{repo}/commits/{tag}").get("sha")
+    target_sha = get(f"repos/{repo}/commits/{github_target}").get("sha")
+    if not isinstance(target_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", target_sha):
+        raise RuntimeError("github: 无法确认目标源码")
+    validate_github_release_readback(release, tag_sha, str(apk_info["sha256"]),
+                                     int(apk_info["size_bytes"]), asset_name,
+                                     target_sha, no_promote)
+
+
 def github_publish(repo: str | None, version: str, apk: Path, apk_info: dict[str, object],
                    dry_run: bool, title: str | None, notes_file: Path | None,
-                   github_target: str = "main") -> str:
+                   github_target: str = "main", no_promote: bool = False) -> str:
     """[R97] 与云盘同理：附件必须来自本次 `--apk`，不能读本地 latest 的旧包。"""
     if not repo:
         raise RuntimeError("无法解析 GitHub owner/repo")
@@ -929,35 +958,15 @@ def github_publish(repo: str | None, version: str, apk: Path, apk_info: dict[str
         if not dry_run:
             existing = run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"])
             if existing.returncode == 0:
-                # [R96 规则更新] 已存在时按**附件里的 SHA-256 校验文件内容**判定：
-                #   相同 → 幂等成功（不重复上传）；不同 → 禁止覆盖，必须用新更新标签。
-                remote_sha = ""
-                remote_tmp: Path | None = None
-                try:
-                    assets = json.loads(existing.stdout).get("assets", [])
-                    for item in assets:
-                        name = str(item.get("name", ""))
-                        if not name.endswith(".sha256"):
-                            continue
-                        remote_tmp = Path(tempfile.mkdtemp(prefix="oreki-remote-sum-"))
-                        run(["gh", "release", "download", tag, "--repo", repo, "--pattern", name, "--dir", str(remote_tmp)], check=True)
-                        payload = (remote_tmp / name).read_text(encoding="utf-8", errors="replace").split()
-                        if payload:
-                            remote_sha = payload[0].strip().lower()
-                        break
-                except (json.JSONDecodeError, AttributeError, TypeError, RuntimeError, OSError):
-                    remote_sha = ""
-                finally:
-                    if remote_tmp:
-                        shutil.rmtree(remote_tmp, ignore_errors=True)
-                if remote_sha and remote_sha == str(apk_info["sha256"]).lower():
-                    say(f"github: {tag} 已存在且附件 SHA-256 与本次一致，按幂等规则视为已完成，不覆盖历史 Release")
-                    return "already-present"
-                if not remote_sha:
-                    say(f"github: {tag} 已存在但无法读取远端 SHA-256，按不可覆盖规则停止该渠道")
-                    raise RuntimeError(f"GitHub Release {tag} 已存在，无法确认附件 SHA-256；不得覆盖历史 Release")
-                raise RuntimeError(f"GitHub Release {tag} 已存在但附件 SHA-256 不同；必须用新的更新标签（android-update-<版本>-<新APK前8位>）")
+                readback_github_release(repo, tag, github_target, apk_info,
+                                        asset_apk.name, no_promote)
+                say(f"github: {tag} 的 APK 资产及标签源码已回读验证")
+                return "already-present"
+            error = (existing.stderr or existing.stdout or "").lower()
+            if not any(marker in error for marker in ("not found", "could not find", "http 404", "release not found")):
+                raise RuntimeError("github: 无法确认 Release 是否存在，拒绝创建")
             run(command, check=True)
+            readback_github_release(repo, tag, github_target, apk_info, asset_apk.name, no_promote)
             return "created"
         return "dry-run"
     finally:
@@ -1303,7 +1312,7 @@ def main() -> int:
                     raise RuntimeError(f"GitHub Release 详细内容文件不存在：{notes_file}")
                 github_result = github_publish(
                     github_repo(), args.version, apk, apk_info, args.dry_run,
-                    args.release_title, notes_file, args.github_target,
+                    args.release_title, notes_file, args.github_target, args.no_promote,
                 )
                 set_channel(state, channel, "success", f"android-update-{args.version}-{str(apk_info['sha256'])[:8]}; {github_result}")
             if not args.dry_run and channel != "local":
@@ -1323,7 +1332,7 @@ def main() -> int:
               if (state.get("channels", {}).get(name) or {}).get("status") == "failed"]
     if failed:
         # [R104-06] 部分失败时不要把失败发布留在 Latest 上。
-        if (state.get("channels", {}).get("github") or {}).get("status") == "success":
+        if not args.no_promote and (state.get("channels", {}).get("github") or {}).get("status") == "success":
             demote_failed_github_release(
                 args.version, str(apk_info["sha256"]),
                 previous_latest_tag=state.get("previous_latest_tag")

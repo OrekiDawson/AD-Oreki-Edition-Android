@@ -484,3 +484,23 @@ class GdriveUploadRetryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GithubReleaseReadbackTests(unittest.TestCase):
+    def test_exact_apk_and_tag_required_for_prerelease(self):
+        sha, source = "a" * 64, "b" * 40
+        asset = {"name": "app.apk", "state": "uploaded", "size": 7, "digest": "sha256:" + sha}
+        release = {"draft": False, "prerelease": True, "assets": [asset]}
+        check = p.validate_github_release_readback
+        check(release, source, sha, 7, "app.apk", source, True)
+        bad = [
+            ({**release, "assets": []}, source),
+            ({**release, "assets": [{**asset, "digest": "sha256:" + "c" * 64}]}, source),
+            ({**release, "assets": [{**asset, "size": 8}]}, source),
+            ({**release, "assets": [asset, asset]}, source),
+            ({**release, "prerelease": False}, source),
+            (release, "c" * 40),
+        ]
+        for entry, tag in bad:
+            with self.subTest(entry=entry, tag=tag), self.assertRaises(RuntimeError):
+                check(entry, tag, sha, 7, "app.apk", source, True)
