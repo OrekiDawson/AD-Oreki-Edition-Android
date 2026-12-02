@@ -40,7 +40,7 @@ jobs:
         chapter = next(c for c in punctuated["chapters"] if c.get("stageKey") == "doomed")
         chapter["done"] = chapter["done"].replace("1e9e15", "1e9e15.")
         gen.validate_level2(punctuated)
-        for mutation in ("formula", "variable", "old_goal", "done", "target", "done_prefix", "done_suffix", "table_prefix", "table_suffix", "done_decimal", "goal"):
+        for mutation in ("formula", "variable", "old_goal", "done", "target", "done_prefix", "done_suffix", "table_prefix", "table_suffix", "done_decimal", "goal", "goal_exponent"):
             changed = copy.deepcopy(doc)
             ch = next(c for c in changed["chapters"] if c.get("stageKey") == "doomed")
             criterion = next(n for n in ch["numbers"] if n["label"] == "终局判据")
@@ -52,6 +52,8 @@ jobs:
                 ch["note"] = (ch.get("note") or "") + " 1e1000"
             elif mutation == "goal":
                 ch["stageGoal"] = ch["stageGoal"].replace("1e9e15", "1e8e15")
+            elif mutation == "goal_exponent":
+                ch["stageGoal"] = ch["stageGoal"].replace("指数约为 9e15", "指数约为 8e15")
             elif mutation == "done":
                 ch["done"] = ch["done"].replace("1e9e15", "1e8e15")
             elif mutation.startswith("done_") or mutation.startswith("table_"):
@@ -67,7 +69,7 @@ jobs:
             try:
                 gen.validate_level2(changed)
             except gen.TutorialContentError as error:
-                expected = {"done": "完成条件或表格目标错误", "target": "终局目标数值错误", "goal": "阶段目标缺少原版目标或指数"}
+                expected = {"done": "完成条件或表格目标错误", "target": "终局目标数值错误", "goal": "阶段目标缺少原版目标或指数", "goal_exponent": "阶段目标缺少原版目标或指数"}
                 if mutation.startswith(("done_", "table_")):
                     expected[mutation] = "完成条件或表格目标错误"
                 if mutation in expected and expected[mutation] not in str(error):
