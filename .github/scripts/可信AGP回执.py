@@ -41,6 +41,9 @@ def verify(policy, run, jobs, artifact, archive, current_head):
             run.get("conclusion") == "success" and isinstance(run.get("id"), int))
     matches = [j for j in jobs if j.get("name") == "AGP evidence" and j.get("conclusion") == "success"]
     require(len(matches) == 1)
+    require(matches[0].get("run_id") == run["id"] and
+            matches[0].get("run_attempt") == run["run_attempt"] and
+            matches[0].get("status") == "completed")
     steps = matches[0].get("steps", [])
     for name in REQUIRED_STEPS:
         require(sum(s.get("name") == name and s.get("conclusion") == "success"
