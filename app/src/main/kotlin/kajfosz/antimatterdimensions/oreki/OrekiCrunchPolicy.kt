@@ -477,7 +477,7 @@ object OrekiCrunchPolicy {
         // 现在按「这一拍坍缩值不值得」排序，全部读原版真实状态。
 
         // 1) 已经够永恒：暂停坍缩，让原版 canEternity + 自动永恒在下一帧完成结算。
-        //    放行坍缩可能改变资源状态，需为真实永恒结算保留机会。
+        //    放行坍缩会把 IP 立刻重置，门禁与 180s 驻留都会错过资格（R116-01 实测）。
         if (GameApi.canEternity()) {
             // 首永恒前同样 hold，但保留 180s 上限，避免门禁不结算时永久停滞（Codex P1）。
             val holdNow = android.os.SystemClock.elapsedRealtime()
