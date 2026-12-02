@@ -25,9 +25,10 @@ def fixture():
     run = {"repository": {"full_name": "owner/android"}, "head_repository": {"full_name": "owner/android"},
            "path": policy["workflow_path"], "head_sha": WORKFLOW, "event": "workflow_dispatch",
            "head_branch": "main", "run_attempt": 1, "status": "completed", "conclusion": "success", "id": 7}
-    jobs = [{"name": "AGP evidence", "conclusion": "success", "status": "completed",
+    jobs = [{"name": "build-and-avd", "conclusion": "success", "status": "completed",
              "run_id": 7, "run_attempt": 1,
-             "steps": [{"name": name, "conclusion": "success"} for name in REQUIRED_STEPS]}]
+             "steps": [{"name": name, "conclusion": "success"} for name in REQUIRED_STEPS]
+                      + [{"name": module.OVERLAY_STEP, "conclusion": "skipped"}]}]
     receipt = {"schema": 1, "subject": "debug AGP only", "source_sha": SOURCE, "web_sha": WEB,
                "run_id": 7, "release_eligible": False, "apk_sha256": "d" * 64}
     b = io.BytesIO()
@@ -54,6 +55,7 @@ class Contract(unittest.TestCase):
             lambda a: a[2][0].update(run_attempt=2),
             lambda a: a[2][0].update(status="in_progress"),
             lambda a: a[2][0]["steps"][2].update(conclusion="skipped"),
+            lambda a: a[2][0]["steps"][-1].update(conclusion="success"),
             lambda a: a[3]["workflow_run"].update(id=8),
             lambda a: a[3].update(expired=True),
         ]

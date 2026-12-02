@@ -13,11 +13,14 @@ import zipfile
 HEX = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 REQUIRED_STEPS = (
-    "Validate exact source and Web revisions",
-    "Verify pinned private inputs",
-    "Build debug APK and verify ABI and DEX",
-    "Write sanitized AGP receipt",
+    "Revalidate approved PR and Web identities",
+    "Check source identity",
+    "Verify pinned Web checkout",
+    "Download and authenticate pinned private build resources",
+    "Build Debug candidate and record identity",
+    "Emit scoped PR-head AGP receipt",
 )
+OVERLAY_STEP = "Apply identified m01 baseline overlay for AGP experiment"
 
 def verify(policy, run, jobs, artifact, archive, current_head):
     def require(condition):
@@ -39,7 +42,7 @@ def verify(policy, run, jobs, artifact, archive, current_head):
             run.get("event") == "workflow_dispatch" and run.get("head_branch") == "main" and
             run.get("run_attempt") == 1 and run.get("status") == "completed" and
             run.get("conclusion") == "success" and isinstance(run.get("id"), int))
-    matches = [j for j in jobs if j.get("name") == "AGP evidence" and j.get("conclusion") == "success"]
+    matches = [j for j in jobs if j.get("name") == "build-and-avd" and j.get("conclusion") == "success"]
     require(len(matches) == 1)
     require(matches[0].get("run_id") == run["id"] and
             matches[0].get("run_attempt") == run["run_attempt"] and
@@ -48,6 +51,8 @@ def verify(policy, run, jobs, artifact, archive, current_head):
     for name in REQUIRED_STEPS:
         require(sum(s.get("name") == name and s.get("conclusion") == "success"
                     for s in steps) == 1)
+    require(sum(s.get("name") == OVERLAY_STEP and s.get("conclusion") == "skipped"
+                for s in steps) == 1)
     require(artifact.get("name") == "sanitized-agp-receipt" and
             artifact.get("expired") is False and
             artifact.get("workflow_run", {}).get("id") == run["id"] and
