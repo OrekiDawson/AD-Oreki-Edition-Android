@@ -10,6 +10,10 @@ name: R135 Android protected cloud build and AVD
         description: Exact 40-digit PR head SHA
         type: string
         required: false
+      web_sha:
+        description: Exact Web main or current PR 165 head SHA for PR builds
+        type: string
+        required: false
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -50,22 +54,43 @@ jobs:
         jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$sha" '.state == "open" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $sha' <<< "$pr" >/dev/null || { echo "::error::PR is closed, cross-repository, or head changed"; exit 1; }
         echo "Verified open same-repository PR #$number at $sha; no proprietary inputs used."
   build-and-avd:
-    if: github.repository == 'OrekiDawson/AD-Oreki-Edition-Android' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.pr_number == ''
+    needs: verify-pr-identity
+    if: always() && github.repository == 'OrekiDawson/AD-Oreki-Edition-Android' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.pr_number == '' || needs.verify-pr-identity.result == 'success')
     runs-on: ubuntu-latest
     environment: android-signing
+    permissions:
+      contents: read
+      pull-requests: read
     timeout-minutes: 120
     env:
-      SOURCE_SHA: a2c872416032a0d1aa09094840cbd0f7e9431ebd
-      WEB_SHA: 4c69d063a05622cfe2bbe5edaa00c6ccc374d2d9
+      SOURCE_SHA: ${{ inputs.pr_head_sha || 'a2c872416032a0d1aa09094840cbd0f7e9431ebd' }}
+      WEB_SHA: ${{ inputs.web_sha || '4c69d063a05622cfe2bbe5edaa00c6ccc374d2d9' }}
       OREKI_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/baseline/current
       OREKI_LEGACY_BASELINE_DIR: ${{ github.workspace }}/.oreki-private/legacy
       OREKI_RUNNER_ASSETS: ${{ github.workspace }}/.oreki-private/assets
     steps:
+    - name: Revalidate approved PR and Web identities
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ inputs.pr_number }}
+      run: |
+        set -euo pipefail
+        [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$WEB_SHA" =~ ^[0-9a-f]{40}$ ]]
+        if [[ -n "$PR_NUMBER" ]]; then
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$SOURCE_SHA" '.state == "open" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $sha' <<< "$pr" >/dev/null
+          web_main="$(gh api repos/OrekiDawson/AD-Oreki-Edition-Web/commits/main --jq .sha)"
+          web_pr="$(gh api repos/OrekiDawson/AD-Oreki-Edition-Web/pulls/165 --jq 'select(.state == "open" and .head.repo.full_name == "OrekiDawson/AD-Oreki-Edition-Web") | .head.sha')"
+          [[ "$WEB_SHA" == "$web_main" || "$WEB_SHA" == "$web_pr" ]] || { echo "::error::Web SHA is not current main or current same-repository PR 165 head"; exit 1; }
+        else
+          [[ "$SOURCE_SHA" == a2c872416032a0d1aa09094840cbd0f7e9431ebd && "$WEB_SHA" == 4c69d063a05622cfe2bbe5edaa00c6ccc374d2d9 ]]
+        fi
     - name: Checkout exact Android source
       uses: actions/checkout@v7
       with:
         repository: OrekiDawson/AD-Oreki-Edition-Android
-        ref: a2c872416032a0d1aa09094840cbd0f7e9431ebd
+        ref: ${{ env.SOURCE_SHA }}
         path: source
         persist-credentials: false
     - name: Check source identity
@@ -115,12 +140,12 @@ jobs:
       uses: actions/checkout@v7
       with:
         repository: OrekiDawson/AD-Oreki-Edition-Web
-        ref: 4c69d063a05622cfe2bbe5edaa00c6ccc374d2d9
+        ref: ${{ env.WEB_SHA }}
         path: web/AD-Oreki-Edition
         persist-credentials: false
     - name: Verify pinned Web checkout
       env:
-        WEB_REF: 4c69d063a05622cfe2bbe5edaa00c6ccc374d2d9
+        WEB_REF: ${{ env.WEB_SHA }}
       run: |
         set -euo pipefail
         if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
@@ -270,7 +295,11 @@ jobs:
         if bash -e -o pipefail <<'R135_PRIVATE_STEP' > "$RUNNER_TEMP/r135-private-step.log" 2>&1
         set -euo pipefail
         python3 scripts/oreki_tutorial_gen.py
-        printf '%s  %s\n' ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e scripts/payload/assets/oreki_tutorial.txt | sha256sum --check
+        if [[ -n "${{ inputs.pr_number }}" ]]; then
+          git diff --exit-code -- scripts/payload/assets/oreki_tutorial.txt
+        else
+          printf '%s  %s\n' ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e scripts/payload/assets/oreki_tutorial.txt | sha256sum --check
+        fi
         python3 scripts/verify_tutorial_zh.py
 
         R135_PRIVATE_STEP
@@ -283,6 +312,7 @@ jobs:
           exit 1
         fi
     - name: Apply identified m01 baseline overlay for AGP experiment
+      if: inputs.pr_number == ''
       working-directory: source
       run: |
         set -euo pipefail
@@ -401,7 +431,7 @@ jobs:
         test -s "$apk"
         mkdir -p "$GITHUB_WORKSPACE/evidence"
         cp "$apk" "$GITHUB_WORKSPACE/evidence/r135-observation-debug.apk"
-        jq -n --arg sha "$(sha256sum "$apk" | cut -d' ' -f1)" --arg run "$GITHUB_RUN_ID" --arg source "$SOURCE_SHA" --arg web "$WEB_SHA" '{base_source_sha:$source,web_sha:$web,run_id:$run,debug_apk_sha256:$sha,experiment:"m01-original-baseline-overlay",tutorial_sha256:"ae627417dad3f5484fdd56d0eb3279f7f807fe01dec4ee18568039bb699e3b0e",overlay_sha256:"1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8",release_eligible:false}' > "$GITHUB_WORKSPACE/evidence/candidate-identity.json"
+        jq -n --arg sha "$(sha256sum "$apk" | cut -d' ' -f1)" --arg run "$GITHUB_RUN_ID" --arg source "$SOURCE_SHA" --arg web "$WEB_SHA" --arg pr "${{ inputs.pr_number }}" --arg tutorial "$(sha256sum scripts/payload/assets/oreki_tutorial.txt | cut -d' ' -f1)" '{base_source_sha:$source,web_sha:$web,run_id:$run,debug_apk_sha256:$sha,experiment:(if $pr == "" then "m01-original-baseline-overlay" else "pr-head-debug-no-overlay" end),tutorial_sha256:$tutorial,overlay_sha256:(if $pr == "" then "1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8" else null end),release_eligible:false}' > "$GITHUB_WORKSPACE/evidence/candidate-identity.json"
 
         R135_PRIVATE_STEP
         then
@@ -428,6 +458,7 @@ jobs:
           exit 1
         fi
     - name: Emit scoped debug experiment receipt
+      if: inputs.pr_number == ''
       run: |
         set -euo pipefail
         python3 "$GITHUB_WORKSPACE/trusted-workflow/.github/scripts/实验AGP回执.py" \
@@ -694,7 +725,7 @@ jobs:
         count="$(jq -er '.samples | length' evidence/pace-samples.json)"
         test "$count" -ge 3
         printf 'Base Android: %s\nWeb source: %s\n' "$SOURCE_SHA" "$WEB_SHA"
-        printf 'Experimental m01 overlay SHA-256: %s\n' '1c2bf8a1d57355f7c462a148c79c78e8ab09b6d22ecfdf661256e52a72f972a8'
+        jq -r '"Experiment: " + .experiment + "; overlay: " + (.overlay_sha256 // "none")' evidence/candidate-identity.json
         printf 'Built and installed debug APK SHA-256: %s\n' "$(sha256sum evidence/r135-observation-debug.apk | cut -d' ' -f1)"
         echo "Fresh install, app launch, observed purchase-control tap, and $count ordered tick samples passed."
         echo "Gameplay reset boundaries, purchase effect and long-run acceptance remain unverified."
