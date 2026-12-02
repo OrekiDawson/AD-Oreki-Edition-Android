@@ -18,6 +18,8 @@ name: R135 Android protected cloud build and AVD
     types: [opened, synchronize, reopened]
     paths:
       - .github/workflows/r135-protected-cloud-avd.yml
+      - .github/scripts/pr_head_debug_receipt.py
+      - .github/tests/pr_head_debug_receipt_test.py
       - scripts/fetch_build_bundle.py
 permissions:
   contents: read
@@ -53,6 +55,15 @@ jobs:
         pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")"
         jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$sha" '.state == "open" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $sha' <<< "$pr" >/dev/null || { echo "::error::PR is closed, cross-repository, or head changed"; exit 1; }
         echo "Verified open same-repository PR #$number at $sha; no proprietary inputs used."
+    - name: Checkout PR for public receipt tests
+      if: github.event_name == 'pull_request'
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+    - name: Test PR-head receipt contract without private inputs
+      if: github.event_name == 'pull_request'
+      run: python3 -B .github/tests/pr_head_debug_receipt_test.py
   build-and-avd:
     needs: verify-pr-identity
     if: always() && github.repository == 'OrekiDawson/AD-Oreki-Edition-Android' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.pr_number == '' || needs.verify-pr-identity.result == 'success')
@@ -468,6 +479,23 @@ jobs:
         echo "Debug experiment receipt (not a release or required AGP check):"
         cat "$RUNNER_TEMP/r135-experiment-receipt.json"
         rm -f "$RUNNER_TEMP/r135-experiment-receipt.json"
+    - name: Emit scoped PR-head AGP receipt
+      if: inputs.pr_number != ''
+      run: |
+        set -euo pipefail
+        umask 077
+        mkdir "$RUNNER_TEMP/agp-receipt"
+        python3 "$GITHUB_WORKSPACE/trusted-workflow/.github/scripts/pr_head_debug_receipt.py" \
+          evidence/candidate-identity.json evidence/r135-observation-debug.apk "$GITHUB_RUN_ID" \
+          "$SOURCE_SHA" "$WEB_SHA" "$RUNNER_TEMP/agp-receipt/agp-receipt.json"
+    - name: Upload sanitized PR-head AGP receipt
+      if: inputs.pr_number != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: sanitized-agp-receipt
+        path: ${{ runner.temp }}/agp-receipt/agp-receipt.json
+        if-no-files-found: error
+        retention-days: 7
     - name: Free ephemeral build inputs before API 37 AVD
       run: |
         set -euo pipefail
