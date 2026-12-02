@@ -1,12 +1,54 @@
 name: R135 Android protected cloud build and AVD
 'on':
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Optional same-repository PR number for identity preflight
+        type: string
+        required: false
+      pr_head_sha:
+        description: Exact 40-digit PR head SHA
+        type: string
+        required: false
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/r135-protected-cloud-avd.yml
+      - scripts/fetch_build_bundle.py
 permissions:
   contents: read
 concurrency:
   group: r135-protected-cloud-avd
   cancel-in-progress: false
 jobs:
+  verify-pr-identity:
+    if: github.event_name == 'pull_request' || inputs.pr_number != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+    - name: Verify same-repository PR and exact current head
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_EVENT_NUMBER: ${{ github.event.pull_request.number }}
+        PR_EVENT_SHA: ${{ github.event.pull_request.head.sha }}
+        REQUEST_NUMBER: ${{ inputs.pr_number }}
+        REQUEST_SHA: ${{ inputs.pr_head_sha }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -euo pipefail
+        if [[ "$EVENT_NAME" == pull_request ]]; then
+          number="$PR_EVENT_NUMBER"
+          sha="$PR_EVENT_SHA"
+        else
+          number="$REQUEST_NUMBER"
+          sha="$REQUEST_SHA"
+        fi
+        [[ "$number" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid PR number or exact SHA"; exit 1; }
+        pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")"
+        jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$sha" '.state == "open" and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $sha' <<< "$pr" >/dev/null || { echo "::error::PR is closed, cross-repository, or head changed"; exit 1; }
+        echo "Verified open same-repository PR #$number at $sha; no proprietary inputs used."
   build-and-avd:
     if: github.repository == 'OrekiDawson/AD-Oreki-Edition-Android' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
