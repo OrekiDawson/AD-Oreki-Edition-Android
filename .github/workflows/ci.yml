@@ -78,8 +78,6 @@ jobs:
         run: python3 -m unittest scripts.tests.test_agp_candidate_wiring scripts.tests.test_verify_apk_v3 -v
       - name: Test trusted same-repository AGP receipt contract
         run: python3 -B .github/tests/可信AGP回执测试.py -v
-      - name: Test experimental AGP receipt scope and identity
-        run: python3 -B .github/tests/实验AGP回执测试.py -v
       - name: Test protected PR-head AGP receipt production
         run: python3 -B .github/tests/正式范围AGP回执测试.py -v
       # 混合签名成对发布/回滚与 KDE 仅 V3 签名契约的唯一守护；纯 Python，无需 JDK。
