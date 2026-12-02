@@ -427,6 +427,15 @@ jobs:
           echo '::error::Private execution failed; see the failed step. No sensitive output was published.'
           exit 1
         fi
+    - name: Emit scoped debug experiment receipt
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_WORKSPACE/trusted-workflow/.github/scripts/实验AGP回执.py" \
+          evidence/candidate-identity.json evidence/r135-observation-debug.apk "$GITHUB_RUN_ID" \
+          "$RUNNER_TEMP/r135-experiment-receipt.json"
+        echo "Debug experiment receipt (not a release or required AGP check):"
+        cat "$RUNNER_TEMP/r135-experiment-receipt.json"
+        rm -f "$RUNNER_TEMP/r135-experiment-receipt.json"
     - name: Free ephemeral build inputs before API 37 AVD
       run: |
         set -euo pipefail
