@@ -46,9 +46,12 @@ class RcloneStore:
             raise StorageError('duplicate destination names')
         return set(names)
 
+    def read(self, name):
+        return self._run('cat', self.path(name))
+
     def digest(self, name):
         # Full readback: metadata size alone cannot prove object content.
-        return hashlib.sha256(self._run('cat', self.path(name))).hexdigest()
+        return hashlib.sha256(self.read(name)).hexdigest()
 
     def put(self, source, name):
         self._run('copyto', str(source), self.path(name), '--retries', '1', '--low-level-retries', '1')
@@ -58,6 +61,19 @@ class RcloneStore:
 
     def remove(self, name):
         self._run('deletefile', self.path(name), '--retries', '1', '--low-level-retries', '1')
+
+def read_accepted_pair(store, apk_sha, idsig_sha):
+    """Return captured bytes only when both match independently accepted digests.
+
+    Consumers must obtain expected digests from an independently verified receipt.
+    This is a fail-closed reader, not a cross-process or cross-host writer lock.
+    """
+    if not all(re.fullmatch(r'[a-f0-9]{64}', x) for x in (apk_sha, idsig_sha)):
+        raise ValueError('invalid accepted digests')
+    apk, idsig = (store.read(APK_NAME), store.read(IDSIG_NAME))
+    if (hashlib.sha256(apk).hexdigest(), hashlib.sha256(idsig).hexdigest()) != (apk_sha, idsig_sha):
+        raise StorageError('fixed pair does not match accepted receipt')
+    return apk, idsig
 
 def replace_pair(store, apk, idsig, apk_sha, idsig_sha, transaction):
     """Stage/read back, preserve old pair, replace, and verify or attempt recovery.

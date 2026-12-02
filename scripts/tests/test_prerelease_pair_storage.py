@@ -102,6 +102,17 @@ class PairStorageTests(unittest.TestCase):
         self.assertEqual((self.remote / p.APK_NAME).read_bytes(), b'old apk')
         self.assertEqual((self.remote / p.IDSIG_NAME).read_bytes(), b'old idsig')
 
+    def test_reader_returns_only_captured_pair_matching_accepted_digests(self):
+        self.old()
+        storage = p.RcloneStore(str(self.remote))
+        self.assertEqual(p.read_accepted_pair(storage, digest(b'old apk'), digest(b'old idsig')),
+                         (b'old apk', b'old idsig'))
+        (self.remote / p.IDSIG_NAME).write_bytes(b'new synthetic idsig')
+        with self.assertRaises(p.StorageError):
+            p.read_accepted_pair(storage, digest(b'old apk'), digest(b'old idsig'))
+        with self.assertRaises(p.StorageError):
+            p.read_accepted_pair(storage, self.sha, self.sigsha)
+
     def test_bad_candidate_or_incomplete_old_pair_never_overwrites(self):
         self.old()
         result = self.run_pair(p.RcloneStore(str(self.remote)), '0' * 64)

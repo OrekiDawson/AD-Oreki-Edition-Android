@@ -207,6 +207,8 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_delivery_preflight.py' -v
       - name: Test pre-release pair and receipts
         run: python3 -m unittest discover -s scripts/tests -p 'test_prerelease_pair.py' -v
+      - name: Test published pre-release asset readback
+        run: python3 -m unittest discover -s scripts/tests -p 'test_prerelease_github_readback.py' -v
       - name: Set up pinned rclone for isolated storage tests
         run: |
           set -euo pipefail

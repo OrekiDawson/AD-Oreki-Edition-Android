@@ -196,6 +196,12 @@ jobs:
             jq -e --arg title "$title" --rawfile notes 发布说明.md '
               select(.isPrerelease and (.isDraft | not) and .name == $title and
                 ((.body | rtrimstr("\n")) == ($notes | rtrimstr("\n")))) | .url'
+          if [[ "$UPDATE_PUBLISHED_NOTES" != true ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > published-release.json
+            python3 scripts/prerelease_github_readback.py --release published-release.json \
+              --release-id "$release_id" --tag "$tag" --apk "$apk" --apk-sha256 "$EXPECTED_SHA" \
+              --idsig "$apk.idsig" --idsig-sha256 "$(jq -er .idsig.sha256 candidate/signing-provenance.json)"
+          fi
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$source_sha" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$latest" ]]
 

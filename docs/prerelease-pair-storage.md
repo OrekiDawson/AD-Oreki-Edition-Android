@@ -16,3 +16,7 @@ full content readback. Backups/staging require an approved retention and cleanup
 
 A timed-out operation may still finish remotely; even if recovery reads match, its
 receipt is UNCONFIRMED and needs later reconciliation, never RESTORED.
+
+Readers may use read_accepted_pair only with trusted independently verified digests;
+it returns captured bytes after both match and rejects mixed pairs. This does not
+coordinate writers or force SFTP/cloud clients to follow the protocol.
