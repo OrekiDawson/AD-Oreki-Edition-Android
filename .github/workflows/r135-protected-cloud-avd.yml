@@ -72,13 +72,16 @@ jobs:
       shell: bash
       run: "set -euo pipefail\nif bash -e -o pipefail <<'R135_PRIVATE_STEP' > \"$RUNNER_TEMP/r135-private-step.log\"\
         \ 2>&1\nset -euo pipefail\numask 077\n[[ \"$BUNDLE_URL\" =~ ^https:// ]] || { echo \"::error::Require a\
-        \ private HTTPS bundle URL\"; exit 1; }\n[[ \"$BUNDLE_SHA\" =~ ^[0-9a-f]{64}$ ]] || { echo \"::error::Require\
-        \ pinned SHA256 for build inputs\"; exit 1; }\ntest -n \"$BUNDLE_TOKEN\" || { echo \"::error::Missing bearer\
-        \ token for private build assets\"; exit 1; }\narchive=\"$RUNNER_TEMP/oreki-build-inputs.tar.gz\"\ncurl\
-        \ --fail --silent --show-error --location --retry 2 --max-time 1800 \\\n  -H \"Authorization: Bearer $BUNDLE_TOKEN\"\
-        \ \\\n  -H \"Accept: application/octet-stream\" \\\n  --output \"$archive\" \"$BUNDLE_URL\"\nprintf '%s\
-        \  %s\\n' \"$BUNDLE_SHA\" \"$archive\" | sha256sum --check --status || {\n  echo \"::error::Private build\
-        \ bundle digest differs from pinned input\"; exit 1;\n}\npython3 - \"$archive\" \"$GITHUB_WORKSPACE/.oreki-private\"\
+        \ private HTTPS bundle URL\"; exit 1; }\npython3 - \"$BUNDLE_URL\" <<'PYURL'\nimport sys, urllib.parse\n\
+        u = urllib.parse.urlsplit(sys.argv[1])\nhost = (u.hostname or '').lower()\nif u.scheme != 'https' or not\
+        \ host or u.username or u.password or host == 'github.com' or host.endswith('.github.com'):\n    raise SystemExit('Require\
+        \ an independently controlled HTTPS input store')\nPYURL\n[[ \"$BUNDLE_SHA\" =~ ^[0-9a-f]{64}$ ]] || { echo\
+        \ \"::error::Require pinned SHA256 for build inputs\"; exit 1; }\ntest -n \"$BUNDLE_TOKEN\" || { echo \"\
+        ::error::Missing bearer token for private build assets\"; exit 1; }\narchive=\"$RUNNER_TEMP/oreki-build-inputs.tar.gz\"\
+        \ncurl --fail --silent --show-error --location --retry 2 --max-time 1800 \\\n  -H \"Authorization: Bearer\
+        \ $BUNDLE_TOKEN\" \\\n  -H \"Accept: application/octet-stream\" \\\n  --output \"$archive\" \"$BUNDLE_URL\"\
+        \nprintf '%s  %s\\n' \"$BUNDLE_SHA\" \"$archive\" | sha256sum --check --status || {\n  echo \"::error::Private\
+        \ build bundle digest differs from pinned input\"; exit 1;\n}\npython3 - \"$archive\" \"$GITHUB_WORKSPACE/.oreki-private\"\
         \ <<'PY'\nimport pathlib, sys, tarfile\narchive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])\n\
         root.mkdir(mode=0o700, parents=True, exist_ok=True)\nwith tarfile.open(archive, 'r:gz') as tar:\n    names\
         \ = []\n    for member in tar:\n        path = pathlib.PurePosixPath(member.name)\n        if (path.is_absolute()\
