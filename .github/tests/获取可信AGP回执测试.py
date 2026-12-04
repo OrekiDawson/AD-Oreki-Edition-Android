@@ -230,6 +230,47 @@ class APIContract(unittest.TestCase):
         self.assertEqual([call.args[0].rsplit("page=", 1)[1] for call in lookup.call_args_list],
                          ["1", "2", "1", "2", "1", "2"])
 
+    def test_check_lookup_deadline_spans_pages_and_retries(self):
+        client = fetch.GitHub("synthetic-token")
+        check = {"name": fetch.CHECK_NAME, "external_id": "identity", "app": {"id": 15368}}
+        pages = [
+            {"total_count": 101, "check_runs": [check] * 100},
+            {"total_count": 102, "check_runs": [check] * 2},
+            {"total_count": 102, "check_runs": [check] * 100},
+        ]
+        clock = mock.Mock(side_effect=[0, 0, 10, 10, 20, 45, 60, 60])
+        with mock.patch.object(fetch.time, "monotonic", clock), \
+             mock.patch.object(client, "json", side_effect=pages) as lookup:
+            with self.assertRaisesRegex(ValueError, "deadline exceeded"):
+                client.receipt_checks("owner/android", fixtures.SOURCE, "identity")
+        self.assertEqual([call.kwargs["timeout"] for call in lookup.call_args_list], [30, 30, 15])
+        self.assertEqual([call.args[0].rsplit("page=", 1)[1] for call in lookup.call_args_list],
+                         ["1", "2", "1"])
+
+    def test_check_lookup_does_not_request_or_return_after_deadline(self):
+        client = fetch.GitHub("synthetic-token")
+        check = {"name": fetch.CHECK_NAME, "external_id": "identity", "app": {"id": 15368}}
+        with mock.patch.object(fetch.time, "monotonic", side_effect=[0, 60]), \
+             mock.patch.object(client, "json") as lookup:
+            with self.assertRaisesRegex(ValueError, "deadline exceeded"):
+                client.receipt_checks("owner/android", fixtures.SOURCE, "identity")
+            lookup.assert_not_called()
+        with mock.patch.object(fetch.time, "monotonic", side_effect=[0, 0, 59, 60]), \
+             mock.patch.object(client, "json", return_value={"total_count": 1, "check_runs": [check]}) as lookup:
+            with self.assertRaisesRegex(ValueError, "deadline exceeded"):
+                client.receipt_checks("owner/android", fixtures.SOURCE, "identity")
+            self.assertEqual(lookup.call_count, 1)
+
+    def test_get_uses_requested_socket_timeout_and_default(self):
+        client = fetch.GitHub("synthetic-token")
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b"{}"
+        client.opener.open = mock.Mock(return_value=response)
+        client.json("example", timeout=7)
+        self.assertEqual(client.opener.open.call_args.kwargs["timeout"], 7)
+        client.json("example")
+        self.assertEqual(client.opener.open.call_args.kwargs["timeout"], 30)
+
     def test_real_git_ancestry_with_large_unrelated_diff(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             def git(*args):

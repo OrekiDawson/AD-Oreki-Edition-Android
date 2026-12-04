@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,18 +46,18 @@ class GitHub:
         self.token = token
         self.opener = urllib.request.build_opener(SafeRedirect())
 
-    def get(self, path, limit=1024 * 1024):
+    def get(self, path, limit=1024 * 1024, timeout=30):
         request = urllib.request.Request("https://api.github.com/" + path, headers={
             "Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "scoped-agp-receipt-verifier"})
-        with self.opener.open(request, timeout=30) as response:
+        with self.opener.open(request, timeout=timeout) as response:
             data = response.read(limit + 1)
         if len(data) > limit:
             raise ValueError("API response exceeds limit")
         return data
 
-    def json(self, path):
-        return json.loads(self.get(path))
+    def json(self, path, timeout=30):
+        return json.loads(self.get(path, timeout=timeout))
 
     def is_ancestor(self, producer_sha, verifier_sha):
         env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
@@ -68,13 +69,20 @@ class GitHub:
         return result.returncode == 0
 
     def receipt_checks(self, repo, head, identity):
+        deadline = time.monotonic() + 60
         for attempt in range(3):
             matches = []
             expected_total = None
             for page in range(1, 11):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("check listing deadline exceeded")
                 data = self.json("repos/" + repo + "/commits/" + head +
                                  "/check-runs?check_name=" + urllib.parse.quote(CHECK_NAME) +
-                                 "&filter=all&per_page=100&page=" + str(page))
+                                 "&filter=all&per_page=100&page=" + str(page),
+                                 timeout=min(30, remaining))
+                if time.monotonic() >= deadline:
+                    raise ValueError("check listing deadline exceeded")
                 checks = data.get("check_runs")
                 total = data.get("total_count")
                 if not isinstance(checks, list) or type(total) is not int or total < 0:
@@ -89,6 +97,8 @@ class GitHub:
                                c.get("name") == CHECK_NAME and
                                c.get("app", {}).get("id") == GITHUB_ACTIONS_APP_ID)
                 if page * 100 >= total:
+                    if time.monotonic() >= deadline:
+                        raise ValueError("check listing deadline exceeded")
                     return matches
             else:
                 raise ValueError("check listing exceeds limit")
