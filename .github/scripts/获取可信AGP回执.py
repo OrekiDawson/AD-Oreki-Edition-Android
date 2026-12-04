@@ -68,26 +68,31 @@ class GitHub:
         return result.returncode == 0
 
     def receipt_checks(self, repo, head, identity):
-        matches = []
-        expected_total = None
-        for page in range(1, 11):
-            data = self.json("repos/" + repo + "/commits/" + head +
-                             "/check-runs?check_name=" + urllib.parse.quote(CHECK_NAME) +
-                             "&filter=all&per_page=100&page=" + str(page))
-            checks = data.get("check_runs")
-            total = data.get("total_count")
-            if not isinstance(checks, list) or type(total) is not int or total < 0:
-                raise ValueError("incomplete check listing")
-            if expected_total is None:
-                expected_total = total
-            if total != expected_total or len(checks) != min(100, max(0, total - (page - 1) * 100)):
-                raise ValueError("incomplete check listing")
-            matches.extend(c for c in checks if c.get("external_id") == identity and
-                           c.get("name") == CHECK_NAME and
-                           c.get("app", {}).get("id") == GITHUB_ACTIONS_APP_ID)
-            if page * 100 >= total:
-                return matches
-        raise ValueError("check listing exceeds limit")
+        for attempt in range(3):
+            matches = []
+            expected_total = None
+            for page in range(1, 11):
+                data = self.json("repos/" + repo + "/commits/" + head +
+                                 "/check-runs?check_name=" + urllib.parse.quote(CHECK_NAME) +
+                                 "&filter=all&per_page=100&page=" + str(page))
+                checks = data.get("check_runs")
+                total = data.get("total_count")
+                if not isinstance(checks, list) or type(total) is not int or total < 0:
+                    raise ValueError("incomplete check listing")
+                if len(checks) != min(100, max(0, total - (page - 1) * 100)):
+                    raise ValueError("incomplete check listing")
+                if expected_total is None:
+                    expected_total = total
+                elif total != expected_total:
+                    break
+                matches.extend(c for c in checks if c.get("external_id") == identity and
+                               c.get("name") == CHECK_NAME and
+                               c.get("app", {}).get("id") == GITHUB_ACTIONS_APP_ID)
+                if page * 100 >= total:
+                    return matches
+            else:
+                raise ValueError("check listing exceeds limit")
+        raise ValueError("check listing changed during pagination")
 
     def post_check(self, repo, head, run_id, policy_sha, identity):
         payload = json.dumps({"name": CHECK_NAME, "head_sha": head, "status": "completed",

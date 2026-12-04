@@ -201,6 +201,35 @@ class APIContract(unittest.TestCase):
         with mock.patch.object(client, "json", return_value={"total_count": 2, "check_runs": [wanted]}):
             with self.assertRaises(ValueError): client.receipt_checks("owner/android", fixtures.SOURCE, "identity")
 
+    def test_check_lookup_restarts_after_concurrent_append(self):
+        client = fetch.GitHub("synthetic-token")
+        wanted = {"name": fetch.CHECK_NAME, "external_id": "identity", "app": {"id": 15368}}
+        other = dict(wanted, external_id="other")
+        pages = [
+            {"total_count": 101, "check_runs": [wanted] + [other] * 99},
+            {"total_count": 102, "check_runs": [other, other]},
+            {"total_count": 102, "check_runs": [other] * 100},
+            {"total_count": 102, "check_runs": [wanted, other]},
+        ]
+        with mock.patch.object(client, "json", side_effect=pages) as lookup:
+            self.assertEqual(client.receipt_checks("owner/android", fixtures.SOURCE, "identity"), [wanted])
+        self.assertEqual([call.args[0].rsplit("page=", 1)[1] for call in lookup.call_args_list],
+                         ["1", "2", "1", "2"])
+
+    def test_check_lookup_persistent_pagination_changes_fail_closed(self):
+        client = fetch.GitHub("synthetic-token")
+        wanted = {"name": fetch.CHECK_NAME, "external_id": "identity", "app": {"id": 15368}}
+        pages = [
+            {"total_count": 101, "check_runs": [wanted] * 100},
+            {"total_count": 102, "check_runs": [wanted] * 2},
+        ] * 3
+        with mock.patch.object(client, "json", side_effect=pages) as lookup:
+            with self.assertRaisesRegex(ValueError, "changed during pagination"):
+                client.receipt_checks("owner/android", fixtures.SOURCE, "identity")
+        self.assertEqual(lookup.call_count, 6)
+        self.assertEqual([call.args[0].rsplit("page=", 1)[1] for call in lookup.call_args_list],
+                         ["1", "2", "1", "2", "1", "2"])
+
     def test_real_git_ancestry_with_large_unrelated_diff(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
             def git(*args):
