@@ -288,7 +288,7 @@ run_variant() { # name expect_mapping(0/1) [extra gradle args...]
     return 1
   fi
   if [ "$expect_mapping" = "1" ]; then
-    if ! python3 "$ROOT/scripts/agp/r109_verify_r8_output.py" \
+    if ! python3 "$ROOT/scripts/agp/verify_r8_output.py" \
         --apk "$dir/app-release.apk" \
         --scope full-game \
         --mapping "$dir/mapping.txt" \

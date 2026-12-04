@@ -8,7 +8,7 @@ on:
       - 'agp/**'
       - 'app/src/main/kotlin/**'
       - 'scripts/payload/smali/**'
-      - 'scripts/agp/r109_verify_r8_output.py'
+      - 'scripts/agp/verify_r8_output.py'
       - 'scripts/tests/test_agp_r8_experiment.py'
       - '.github/workflows/r8-experiment.yml'
 
@@ -188,7 +188,7 @@ jobs:
           set -euo pipefail
           apk="$(find r8-evidence/optimized -maxdepth 1 -type f -name '*.apk' -print -quit)"
           test -n "$apk" || { echo 'FAIL：R8 ON 未产出 APK'; exit 1; }
-          python3 scripts/agp/r109_verify_r8_output.py \
+          python3 scripts/agp/verify_r8_output.py \
             --apk "$apk" \
             --scope full-game \
             --mapping r8-evidence/optimized/mapping.txt \

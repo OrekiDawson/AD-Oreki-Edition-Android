@@ -127,7 +127,7 @@
 
 `scripts/agp/*` 均为构建/验证工具而**不是** Kotlin 源输入：`build_fullgame_sig.sh`（R112 单命令构建入口）、
 `r109_build_ab.sh`（AGP Release A/B 构建）、`check_a_batch_abi.py`（A 批协程 ABI fail-closed）、
-`r109_r8_keepgen.py`/`r109_verify_r8_output.py`/`r109_apk_metrics.py`（R8 实验，属 r8-on 专项）、
+`r109_r8_keepgen.py`/`verify_r8_output.py`/`r109_apk_metrics.py`（R8 实验，属 r8-on 专项）、
 `check_runtime_inventory.py`/`r109_save_*.py`/`sig_backfill.py`（诊断/回填）、`directory-layout.json`（策略）。
 
 ### 5.2 本闭包改动

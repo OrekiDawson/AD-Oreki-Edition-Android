@@ -10,7 +10,7 @@
 它只证明「名字还在」，不证明运行语义；AVD 验收仍由 Lead 执行。
 
 用法：
-  python3 scripts/agp/r109_verify_r8_output.py --apk <apk> [--scope full-game|bridge]
+  python3 scripts/agp/verify_r8_output.py --apk <apk> [--scope full-game|bridge]
       [--json out.json]
 
 `bridge` 只校验公开 CI 当前真实构建的 AGP bridge Kotlin 类；完整游戏的

@@ -4,7 +4,7 @@ import unittest
 
 import yaml
 
-from scripts.agp.r109_verify_r8_output import synthetic_platform_stubs
+from scripts.agp.verify_r8_output import synthetic_platform_stubs
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -54,7 +54,7 @@ class AgpR8ExperimentTests(unittest.TestCase):
             (name, job, step)
             for name, job in self.workflow["jobs"].items()
             for step in job.get("steps") or []
-            if "scripts/agp/r109_verify_r8_output.py" in (step.get("run") or "")
+            if "scripts/agp/verify_r8_output.py" in (step.get("run") or "")
         ]
         self.assertEqual(len(gates), 1)
         name, job, step = gates[0]
@@ -92,7 +92,7 @@ class AgpR8ExperimentTests(unittest.TestCase):
     def test_experiment_triggers_when_abi_verifier_changes(self):
         triggers = self.workflow.get(True, self.workflow.get("on", {}))
         paths = triggers["pull_request"]["paths"]
-        self.assertIn("scripts/agp/r109_verify_r8_output.py", paths)
+        self.assertIn("scripts/agp/verify_r8_output.py", paths)
 
     def test_full_game_experiment_normalizes_gradle_path_inputs(self):
         self.assertIn(
@@ -110,7 +110,7 @@ class AgpR8ExperimentTests(unittest.TestCase):
 
     def test_full_game_experiment_runs_full_game_abi_gate(self):
         self.assertIn(
-            'python3 "$ROOT/scripts/agp/r109_verify_r8_output.py" \\\n'
+            'python3 "$ROOT/scripts/agp/verify_r8_output.py" \\\n'
             '        --apk "$dir/app-release.apk" \\\n'
             '        --scope full-game \\\n'
             '        --mapping "$dir/mapping.txt" \\\n'
