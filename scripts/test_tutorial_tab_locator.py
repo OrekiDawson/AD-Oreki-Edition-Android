@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""R50-AND-05　r50_tap_tab.py 的离线自测（不需要 AVD）
+"""教程页签定位工具的离线测试（不需要 AVD）
 
 做法：用**真实教程标题**按 TutorialActivity.smali:1632 tabLabel() 的规则生成 24 个页签文字，
-拼成与 uiautomator dump 同构的 XML，再让 r50_tap_tab.py 自己去解析、匹配。
+拼成与 uiautomator dump 同构的 XML，再让 tutorial_tab_locator.py 自己去解析、匹配。
 这样等 AVD 空出来时，第一次 `--list` 就是真验证，而不是现场调试。
 
 判定项：
@@ -23,7 +23,7 @@
   T14 真机 dump（reports/_r50/fixtures/ui_settings_before.xml）能解析、实体已解码、目标文案可定位
   T15 实体转义：`&#10;` / `&amp;` 等必须解码成真实字符后才参与匹配
 
-用法：python scripts/test_r50_tap_tab.py
+用法：python scripts/test_tutorial_tab_locator.py
 退出码：0 全通过；1 有失败。
 """
 
@@ -43,7 +43,7 @@ OUT_XML_SCROLLED = ANDROID_ROOT / "reports" / "_r50" / "mock_ui_tabs_scrolled.xm
 TAB_LEN = 6          # smali 里的 const/4 v3, 0x6
 
 sys.path.insert(0, str(HERE))
-import r50_tap_tab as tap        # noqa: E402
+import tutorial_tab_locator as tap        # noqa: E402
 
 results: list[tuple[str, bool, str]] = []
 
@@ -109,13 +109,13 @@ def build_xml(labels: list[str], start_x: int = 24) -> str:
 
 
 def run_cli(*args: str) -> tuple[int, str]:
-    p = subprocess.run([sys.executable, str(HERE / "r50_tap_tab.py"), *args],
+    p = subprocess.run([sys.executable, str(HERE / "tutorial_tab_locator.py"), *args],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
 def main() -> int:
-    print("R50-AND-05　r50_tap_tab.py 离线自测")
+    print("教程页签定位离线测试")
 
     if not PAYLOAD.is_file():
         check("T0 payload 存在", False, str(PAYLOAD))

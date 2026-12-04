@@ -14,7 +14,7 @@
     第 7 章　复制器与首次永恒        -> 复制器与首次…
     附录 A　术语表                   -> 术语表
 
-三条硬规则（由 `test_r50_tap_tab.py` 的 mock 自测守着）：
+三条硬规则（由 `test_tutorial_tab_locator.py` 的 mock 自测守着）：
   1. **歧义必须拒绝**：关键字命中多个页签时绝不猜，直接报候选并返回 3。
      例：关键字「无限」同时命中「无限升级与普…」「无限维度与无…」「无限挑战…」「第一次无限」，
      猜错就是截错章、验收结论全废。改用更长的关键字（如「无限升级」）。
@@ -23,11 +23,11 @@
   3. **--xml 模式不碰 adb**：离线复盘/自测时不得因为没有设备就报 adb 错误。
 
 用法：
-    python scripts/r50_tap_tab.py --list                        # 列出当前界面上所有可点文字 + 坐标
-    python scripts/r50_tap_tab.py 复兴树                         # 点击匹配的页签（找不到会先横向滑页签条再试）
-    python scripts/r50_tap_tab.py 无限升级 --serial emulator-5554
-    python scripts/r50_tap_tab.py 复兴树 --no-tap                # 只打印坐标，不点
-    python scripts/r50_tap_tab.py 复兴树 --xml reports/_r50/mock_ui_tabs.xml --screen 1080x1920   # 离线
+    python scripts/tutorial_tab_locator.py --list                        # 列出当前界面上所有可点文字 + 坐标
+    python scripts/tutorial_tab_locator.py 复兴树                         # 点击匹配的页签（找不到会先横向滑页签条再试）
+    python scripts/tutorial_tab_locator.py 无限升级 --serial emulator-5554
+    python scripts/tutorial_tab_locator.py 复兴树 --no-tap                # 只打印坐标，不点
+    python scripts/tutorial_tab_locator.py 复兴树 --xml reports/_r50/mock_ui_tabs.xml --screen 1080x1920   # 离线
 
 退出码：0 命中并可点（或 --no-tap）；1 没找到；2 adb 出错；3 关键字歧义（需换更具体的关键字）
 """
